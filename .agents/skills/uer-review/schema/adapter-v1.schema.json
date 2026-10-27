@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:uer:adapter:v1",
+  "title": "UER Project Adapter v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project", "modules"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "project": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"$ref": "#/$defs/text"}
+      }
+    },
+    "modules": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "roots"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "roots": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/path"}}
+        }
+      }
+    },
+    "coverage": {
+      "type": "object", "additionalProperties": false,
+      "required": ["specialized_paths"],
+      "properties": {
+        "specialized_paths": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/path"}}
+      }
+    },
+    "documentation": {
+      "type": "array", "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "path"],
+        "properties": {"id": {"$ref": "#/$defs/id"}, "path": {"$ref": "#/$defs/path"}}
+      }
+    },
+    "rules": {
+      "type": "array", "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "category", "classification", "statement", "scope"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "category": {"enum": ["engineering", "architecture", "business"]},
+          "classification": {"enum": ["invariant", "standard", "recommendation"]},
+          "statement": {"$ref": "#/$defs/text"},
+          "scope": {"$ref": "#/$defs/scope"},
+          "references": {"$ref": "#/$defs/ids"},
+          "conflicts_with": {"$ref": "#/$defs/ids"}
+        }
+      }
+    },
+    "verification": {
+      "type": "array", "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "kind", "paths", "scope"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "kind": {"enum": ["test", "static_analysis", "build"]},
+          "paths": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/path"}},
+          "scope": {"$ref": "#/$defs/scope"}
+        }
+      }
+    },
+    "extensions": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "skills": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["id", "path", "scope"],
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "path": {"$ref": "#/$defs/path"},
+            "scope": {"$ref": "#/$defs/scope"}
+          }
+        }}
+      }
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]*$"},
+    "text": {"type": "string", "minLength": 1},
+    "path": {"type": "string", "minLength": 1},
+    "ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+    "scope": {
+      "type": "object", "additionalProperties": false,
+      "required": ["modules"],
+      "properties": {
+        "modules": {"$ref": "#/$defs/ids"},
+        "paths": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/path"}}
+      }
+    }
+  }
+}
