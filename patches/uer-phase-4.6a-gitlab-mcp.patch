@@ -1,0 +1,353 @@
+--- a/src/gitlab/client.ts
++++ b/src/gitlab/client.ts
+@@ -288,4 +288,83 @@
+ 
+     return success(allData);
+   }
++
++  /** One untruncated GitLab API page. Missing pagination evidence fails closed. */
++  async fetchPage<T>(
++    path: string,
++    page: number,
++    perPage: number,
++  ): Promise<
++    Result<
++      {
++        items: T[];
++        nextPage: number | null;
++        complete: boolean;
++      },
++      AppError
++    >
++  > {
++    if (
++      !Number.isSafeInteger(page) ||
++      page < 1 ||
++      !Number.isSafeInteger(perPage) ||
++      perPage < 1 ||
++      perPage > 100
++    ) {
++      return failure(createError('GITLAB_API_ERROR', 'Invalid pagination parameters'));
++    }
++    const url = new URL(path.replace(/^\//, ''), `${this.baseUrl}/`);
++    url.searchParams.set('page', String(page));
++    url.searchParams.set('per_page', String(perPage));
++    await this.bucket.waitForToken();
++    const controller = new AbortController();
++    const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
++    try {
++      const response = await fetch(url, {
++        headers: { 'Private-Token': this.ensureToken() },
++        signal: controller.signal,
++      });
++      if (!response.ok) {
++        return failure(
++          createError('GITLAB_API_ERROR', `GitLab notes page failed: ${response.status}`, {
++            status: response.status,
++          }),
++        );
++      }
++      const items: unknown = await response.json();
++      if (!Array.isArray(items)) {
++        return failure(createError('GITLAB_API_ERROR', 'GitLab notes page is not an array'));
++      }
++      const reportedPage = response.headers.get('X-Page');
++      if (reportedPage !== null && Number(reportedPage) !== page) {
++        return failure(createError('GITLAB_API_ERROR', 'GitLab returned a different page'));
++      }
++      const next = response.headers.get('X-Next-Page');
++      const totalPages = response.headers.get('X-Total-Pages');
++      if (next === null && totalPages === null) {
++        return failure(createError('GITLAB_API_ERROR', 'GitLab omitted pagination headers'));
++      }
++      if (next && (!/^\d+$/.test(next) || Number(next) !== page + 1)) {
++        return failure(createError('GITLAB_API_ERROR', 'Invalid next page header'));
++      }
++      if (
++        !next &&
++        totalPages !== null &&
++        (!/^\d+$/.test(totalPages) || Number(totalPages) > page)
++      ) {
++        return failure(createError('GITLAB_API_ERROR', 'Contradictory total pages header'));
++      }
++      return success({
++        items: items as T[],
++        nextPage: next ? Number(next) : null,
++        complete: !next,
++      });
++    } catch (error) {
++      return failure(
++        createError('GITLAB_NETWORK_ERROR', error instanceof Error ? error.message : String(error)),
++      );
++    } finally {
++      clearTimeout(timeoutId);
++    }
++  }
+ }
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -23,7 +23,18 @@
+ import { searchMrs, searchMrsSchema } from './tools/search_mrs.js';
+ import { getMrsByIssue, getMrsByIssueSchema } from './tools/get_mrs_by_issue.js';
+ import { getMrReviewContext, getMrReviewContextSchema } from './tools/get_mr_review_context.js';
+-import { getMrReviewContextPage, getMrReviewContextPageSchema } from './tools/get_mr_review_context_page.js';
++import {
++  getMrReviewContextPage,
++  getMrReviewContextPageSchema,
++} from './tools/get_mr_review_context_page.js';
++import {
++  getMrNotesPage,
++  getMrNotesPageSchema,
++  getMrNote,
++  getMrNoteSchema,
++  createMrInternalNote,
++  createMrInternalNoteSchema,
++} from './tools/mr_note_operations.js';
+ 
+ const PORT = Number(process.env.PORT) || 3000;
+ const IS_STDIO = process.argv.includes('--stdio');
+@@ -130,6 +141,27 @@
+     getMrNotesSchema.shape,
+     (args) => getMrNotes(gitlabClient, args),
+   );
++  mcpServer.tool(
++    'get_mr_notes_page',
++    'Read one complete MR notes API page with pagination metadata',
++    getMrNotesPageSchema.shape,
++    (args) => getMrNotesPage(gitlabClient, args),
++  );
++  mcpServer.tool(
++    'get_mr_note',
++    'Read one MR note by GitLab note ID',
++    getMrNoteSchema.shape,
++    (args) => getMrNote(gitlabClient, args),
++  );
++  // Writer capability requires a separate opt-in connection and external tool allowlist.
++  if (process.env.GITLAB_INTERNAL_NOTE_WRITE_ENABLED === 'true') {
++    mcpServer.tool(
++      'create_mr_internal_note',
++      'Create an explicitly internal MR note',
++      createMrInternalNoteSchema.shape,
++      (args) => createMrInternalNote(gitlabClient, args),
++    );
++  }
+   mcpServer.tool('approve_mr', 'Approve a merge request', approveMrSchema.shape, (args) =>
+     approveMr(gitlabClient, args),
+   );
+--- /dev/null
++++ b/src/tools/mr_note_operations.ts
+@@ -0,0 +1,105 @@
++import { z } from 'zod';
++import { type GitLabClient } from '../gitlab/client.js';
++import { createError, toMcpError, type McpToolResult } from '../utils/errors.js';
++
++const identity = {
++  projectId: z
++    .string()
++    .regex(/^[1-9]\d*$/)
++    .refine((value) => Number.isSafeInteger(Number(value))),
++  mrIid: z.number().int().positive(),
++};
++
++export const getMrNotesPageSchema = z.object({
++  ...identity,
++  page: z.number().int().positive().default(1),
++  perPage: z.number().int().min(1).max(100).default(20),
++});
++
++export const getMrNoteSchema = z.object({
++  ...identity,
++  noteId: z.number().int().positive(),
++});
++
++export const createMrInternalNoteSchema = z.object({
++  ...identity,
++  body: z.string().min(1).max(1_000_000),
++  internal: z.literal(true),
++  confirm: z.literal(true),
++});
++
++const MAX_RESPONSE_CHARS = 2_000_000;
++
++function result(value: unknown): McpToolResult {
++  const text = JSON.stringify(value);
++  if (text.length > MAX_RESPONSE_CHARS) {
++    return toMcpError(
++      createError(
++        'RESPONSE_TOO_LARGE',
++        'Untruncated note page exceeds response limit; retry with perPage=1',
++      ),
++    );
++  }
++  return { content: [{ type: 'text', text }] };
++}
++
++export async function getMrNotesPage(
++  client: GitLabClient,
++  input: z.infer<typeof getMrNotesPageSchema>,
++): Promise<McpToolResult> {
++  const { projectId, mrIid, page, perPage } = input;
++  const path = `projects/${encodeURIComponent(projectId)}/merge_requests/${mrIid}/notes`;
++  const response = await client.fetchPage<unknown>(path, page, perPage);
++  if (!response.ok) return toMcpError(response.error);
++  return result({
++    project_id: Number(projectId),
++    mr_iid: mrIid,
++    page,
++    notes: response.value.items,
++    next_page: response.value.nextPage,
++    complete: response.value.complete,
++  });
++}
++
++export async function getMrNote(
++  client: GitLabClient,
++  input: z.infer<typeof getMrNoteSchema>,
++): Promise<McpToolResult> {
++  const { projectId, mrIid, noteId } = input;
++  const response = await client.request<unknown>(
++    `projects/${encodeURIComponent(projectId)}/merge_requests/${mrIid}/notes/${noteId}`,
++  );
++  if (!response.ok) return toMcpError(response.error);
++  return result(response.value);
++}
++
++export async function createMrInternalNote(
++  client: GitLabClient,
++  input: z.infer<typeof createMrInternalNoteSchema>,
++): Promise<McpToolResult> {
++  const { projectId, mrIid, body, internal, confirm } = input;
++  if (internal !== true || confirm !== true) {
++    return toMcpError(
++      createError('CONFIRMATION_REQUIRED', 'Explicit internal=true and confirm=true are required'),
++    );
++  }
++  const response = await client.request<Record<string, unknown>>(
++    `projects/${encodeURIComponent(projectId)}/merge_requests/${mrIid}/notes`,
++    { method: 'POST', body: JSON.stringify({ body, internal: true }) },
++    0,
++  );
++  if (!response.ok) return toMcpError(response.error);
++  if (
++    !Number.isSafeInteger(response.value.id) ||
++    response.value.internal !== true ||
++    response.value.body !== body
++  ) {
++    return toMcpError(
++      createError(
++        'UNVERIFIED_WRITE',
++        'GitLab returned an unverified internal note; reconcile by note ID before retrying',
++      ),
++    );
++  }
++  return result(response.value);
++}
+--- /dev/null
++++ b/src/tools/__tests__/mr_note_operations.test.ts
+@@ -0,0 +1,106 @@
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import { GitLabClient } from '../../gitlab/client.js';
++import { createMrInternalNote, getMrNote, getMrNotesPage } from '../mr_note_operations.js';
++
++const client = () =>
++  new GitLabClient({ token: 'fixture', baseUrl: 'https://gitlab.example/api/v4' });
++
++describe('bounded MR note operations', () => {
++  afterEach(() => vi.unstubAllGlobals());
++
++  it('reads complete pages and one exact note without truncation', async () => {
++    vi.stubGlobal(
++      'fetch',
++      vi.fn(async (url: string) => {
++        const value = new URL(url);
++        if (value.pathname.endsWith('/notes/7'))
++          return new Response(JSON.stringify({ id: 7, body: 'full body' }));
++        return new Response(JSON.stringify([{ id: 7, body: 'full body' }]), {
++          headers: {
++            'X-Page': value.searchParams.get('page') || '',
++            'X-Next-Page': value.searchParams.get('page') === '1' ? '2' : '',
++          },
++        });
++      }),
++    );
++    const page = await getMrNotesPage(client(), {
++      projectId: '388',
++      mrIid: 9,
++      page: 1,
++      perPage: 1,
++    });
++    expect(JSON.parse(page.content[0]!.text).next_page).toBe(2);
++    const end = await getMrNotesPage(client(), { projectId: '388', mrIid: 9, page: 2, perPage: 1 });
++    expect(JSON.parse(end.content[0]!.text).complete).toBe(true);
++    const exact = await getMrNote(client(), { projectId: '388', mrIid: 9, noteId: 7 });
++    expect(JSON.parse(exact.content[0]!.text).body).toBe('full body');
++  });
++
++  it('fails closed on missing pagination evidence and inaccessible later page', async () => {
++    vi.stubGlobal(
++      'fetch',
++      vi.fn(async () => new Response('[]')),
++    );
++    expect(
++      (await getMrNotesPage(client(), { projectId: '388', mrIid: 9, page: 1, perPage: 20 }))
++        .isError,
++    ).toBe(true);
++    vi.stubGlobal(
++      'fetch',
++      vi.fn(async () => new Response('forbidden', { status: 403 })),
++    );
++    expect(
++      (await getMrNotesPage(client(), { projectId: '388', mrIid: 9, page: 2, perPage: 20 }))
++        .isError,
++    ).toBe(true);
++  });
++
++  it('posts only an explicit internal note and checks the returned flag', async () => {
++    const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
++      expect(JSON.parse(String(init.body))).toEqual({ body: 'safe', internal: true });
++      return new Response(JSON.stringify({ id: 42, body: 'safe', internal: true }));
++    });
++    vi.stubGlobal('fetch', fetcher);
++    const result = await createMrInternalNote(client(), {
++      projectId: '388',
++      mrIid: 9,
++      body: 'safe',
++      internal: true,
++      confirm: true,
++    });
++    expect(JSON.parse(result.content[0]!.text).id).toBe(42);
++    expect(fetcher).toHaveBeenCalledTimes(1);
++    vi.stubGlobal(
++      'fetch',
++      vi.fn(async () => new Response(JSON.stringify({ id: 42, body: 'safe', internal: false }))),
++    );
++    expect(
++      (
++        await createMrInternalNote(client(), {
++          projectId: '388',
++          mrIid: 9,
++          body: 'safe',
++          internal: true,
++          confirm: true,
++        })
++      ).isError,
++    ).toBe(true);
++  });
++
++  it('does not retry POST after an unknown server outcome', async () => {
++    const fetcher = vi.fn(async () => new Response('error', { status: 503 }));
++    vi.stubGlobal('fetch', fetcher);
++    expect(
++      (
++        await createMrInternalNote(client(), {
++          projectId: '388',
++          mrIid: 9,
++          body: 'safe',
++          internal: true,
++          confirm: true,
++        })
++      ).isError,
++    ).toBe(true);
++    expect(fetcher).toHaveBeenCalledTimes(1);
++  });
++});

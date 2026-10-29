@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UER Finding Resolution Proposal v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "finding_id", "discussion_id", "reply_ids", "reply_versions", "actors", "git_snapshot", "arguments", "intent", "evidence_refs", "technical", "needs_information", "needs_human_approval", "proposed_status", "reasons", "limitations", "exception_proposal", "decision_reference", "approval"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"$ref": "#/$defs/id"},
+    "finding_id": {"$ref": "#/$defs/id"},
+    "discussion_id": {"$ref": "#/$defs/id"},
+    "reply_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
+    "reply_versions": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["id", "updated_at", "body_sha256"], "properties": {"id": {"type": "integer", "minimum": 1}, "updated_at": {"type": "string", "format": "date-time"}, "body_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}}},
+    "actors": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["reply_id", "user_id", "username", "role", "role_verified"], "properties": {"reply_id": {"type": "integer", "minimum": 1}, "user_id": {"type": "integer", "minimum": 1}, "username": {"type": "string", "minLength": 1}, "role": {"enum": ["developer", "reviewer", "risk_owner", "unknown"]}, "role_verified": {"type": "boolean"}}}},
+    "git_snapshot": {"type": "object", "additionalProperties": false, "required": ["diff_version_id", "base_sha", "target_sha", "head_sha", "policy_revision"], "properties": {"diff_version_id": {"type": "integer", "minimum": 1}, "base_sha": {"$ref": "#/$defs/sha"}, "target_sha": {"$ref": "#/$defs/sha"}, "head_sha": {"$ref": "#/$defs/sha"}, "policy_revision": {"$ref": "#/$defs/sha"}}},
+    "arguments": {"$ref": "#/$defs/strings"},
+    "intent": {"enum": ["fix_claim", "disagree", "correctness_explanation", "architecture_constraint", "debt", "defer", "risk_request", "question", "unclear", "conflicting"]},
+    "evidence_refs": {"$ref": "#/$defs/strings"},
+    "technical": {"type": "object", "additionalProperties": false, "required": ["result", "plan_action", "checks", "counterarguments", "previous_evidence_checked", "policy_checked"], "properties": {"result": {"enum": ["fixed_verified", "incorrect_finding", "accepted_architecture", "defect_present", "inconclusive"]}, "plan_action": {"type": "string", "minLength": 1}, "requirements_verified": {"$ref": "#/$defs/strings"},
+        "checks": {"$ref": "#/$defs/strings"}, "counterarguments": {"$ref": "#/$defs/strings"}, "previous_evidence_checked": {"type": "boolean"}, "policy_checked": {"type": "boolean"}}},
+    "needs_information": {"type": "boolean"},
+    "needs_human_approval": {"type": "boolean"},
+    "proposed_status": {"enum": ["open", "resolved", "dismissed"]},
+    "reasons": {"$ref": "#/$defs/strings"},
+    "limitations": {"$ref": "#/$defs/strings"},
+    "exception_proposal": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["kind", "rationale", "review_triggers", "task_ref", "target_date"], "properties": {"kind": {"enum": ["technical_debt", "risk_acceptance"]}, "rationale": {"type": "string", "minLength": 1}, "review_triggers": {"$ref": "#/$defs/strings"}, "task_ref": {"type": ["string", "null"]}, "target_date": {"type": ["string", "null"]}}}]},
+    "decision_reference": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["id", "path", "target_sha", "applicability_evidence_refs"], "properties": {"id": {"$ref": "#/$defs/id"}, "path": {"type": "string", "pattern": "^docs/engineering/review-decisions/[^/]+$"}, "target_sha": {"$ref": "#/$defs/sha"}, "applicability_evidence_refs": {"$ref": "#/$defs/strings"}}}]},
+    "approval": {"type": "null"}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "strings": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2048}}
+  }
+}

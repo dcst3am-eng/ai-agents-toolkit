@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UER Hybrid Execution Policy v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "policy_id", "project_id", "mr_iids", "target_branches", "actions", "mr_restrictions", "excluded_approval_mrs", "expires_at"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "comment_language": {"enum": ["ru", "en"]},
+    "policy_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},
+    "project_id": {"type": "integer", "minimum": 1},
+    "mr_iids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
+    "target_branches": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "actions": {"$ref": "#/$defs/actions"},
+    "mr_restrictions": {"type": "object", "propertyNames": {"pattern": "^[1-9][0-9]*$"}, "additionalProperties": {"$ref": "#/$defs/actions"}},
+    "excluded_approval_mrs": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
+    "expires_at": {"type": "integer", "minimum": 1}
+  },
+  "$defs": {
+    "mode": {"enum": ["manual", "automatic", "disabled"]},
+    "actions": {
+      "type": "object", "additionalProperties": false,
+      "required": ["save_review_state", "publish_required_finding", "publish_recommendation", "reply_to_discussion", "resolve_discussion", "approve_mr", "merge_mr"],
+      "properties": {
+        "save_review_state": {"$ref": "#/$defs/mode"},
+        "publish_required_finding": {"$ref": "#/$defs/mode"},
+        "publish_recommendation": {"$ref": "#/$defs/mode"},
+        "reply_to_discussion": {"$ref": "#/$defs/mode"},
+        "resolve_discussion": {"$ref": "#/$defs/mode"},
+        "approve_mr": {"$ref": "#/$defs/mode"},
+        "merge_mr": {"$ref": "#/$defs/mode"}
+      }
+    }
+  }
+}

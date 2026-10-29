@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UER Publication Plan v1",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "project_id", "mr_iid", "review_id", "review_state_id", "git_snapshot", "items", "plan_digest"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "project_id": {"type": "integer", "minimum": 1},
+    "mr_iid": {"type": "integer", "minimum": 1},
+    "review_id": {"type": "string", "minLength": 1},
+    "review_state_id": {"type": "string", "minLength": 1},
+    "git_snapshot": {
+      "type": "object", "additionalProperties": false,
+      "required": ["base_sha", "start_sha", "head_sha", "target_branch_head_sha", "diff_version_id"],
+      "properties": {
+        "base_sha": {"$ref": "#/$defs/sha"}, "start_sha": {"$ref": "#/$defs/sha"},
+        "head_sha": {"$ref": "#/$defs/sha"}, "target_branch_head_sha": {"$ref": "#/$defs/sha"},
+        "diff_version_id": {"type": "integer", "minimum": 1}
+      }
+    },
+    "items": {"type": "array", "items": {"$ref": "#/$defs/item"}},
+    "plan_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  },
+  "$defs": {
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "item": {
+      "type": "object", "additionalProperties": false,
+      "required": ["finding_id", "severity", "disposition", "evidence_level", "old_path", "new_path", "side", "line", "old_line", "new_line", "body", "existing_discussion_id", "fingerprint", "action", "status", "reason", "approval_reference"],
+      "properties": {
+        "finding_id": {"type": "string", "minLength": 1},
+        "severity": {"enum": ["P0", "P1", "P2", "P3"]},
+        "disposition": {"enum": ["Required Fix", "Recommended", "Opportunity"]},
+        "evidence_level": {"enum": ["verified", "derived"]},
+        "old_path": {"type": "string", "minLength": 1}, "new_path": {"type": "string", "minLength": 1},
+        "side": {"enum": ["old", "new"]}, "line": {"type": "integer", "minimum": 1},
+        "old_line": {"type": ["integer", "null"], "minimum": 1},
+        "new_line": {"type": ["integer", "null"], "minimum": 1},
+        "body": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "existing_discussion_id": {"type": ["string", "null"]},
+        "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "action": {"enum": ["create", "skip"]},
+        "status": {"enum": ["READY", "BLOCKED", "ALREADY_PUBLISHED"]},
+        "reason": {"type": ["string", "null"]},
+        "approval_reference": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

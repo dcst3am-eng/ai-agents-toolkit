@@ -1,0 +1,51 @@
+{
+  "finding": {
+    "description": "At mobile=true and open=true the trigger renders aria-expanded=false while its aria-controls target is present inside the open bottom-sheet dialog. BASE rendered aria-expanded from open, so this mismatch is introduced by MR !6249. The DOM state contradicts the visible controlled content; assistive-technology output was not tested.",
+    "discussion_id": null,
+    "disposition": "Required Fix",
+    "evidence_level": "verified",
+    "evidence_refs": [
+      "HEAD:623041869d5314e906dc1e26e32a0b92dcda6b7d:AppDisclosure.vue blob 533d3f9c9f22507491f70dedeb3a0f8e4ca07b0e",
+      "Vitest focused reproduction: Uer6249Head.spec.ts, 2/2 passed, exit 0, 2026-10-29T07:29:43Z; mobile open dialog and aria-controls target exist while aria-expanded is false; desktop open state is true",
+      "Existing AppDisclosure.spec.ts focused run: 2/2 passed, exit 0; mobile test omits aria-expanded assertion",
+      "BASE:42041b8c5543ff72bf61919fe5618d698947089a line 37 binds aria-expanded to open; HEAD line 39 binds open && !mobile"
+    ],
+    "id": "F-0001",
+    "location": {
+      "file": "resources/agro/app/src/shared/ui/AppDisclosure/AppDisclosure.vue",
+      "line": 39
+    },
+    "rule_id": null,
+    "severity": "P2",
+    "status": "open"
+  },
+  "coverage": {
+    "applied_rules": [
+      "AGRO-LEGACY-001",
+      "AGRO-ARCH-001"
+    ],
+    "checks_not_performed": [
+      "Broad Agro Vitest and verify:ci gates",
+      "Browser and screen-reader runtime checks",
+      "Live GitLab State Writer and inline discussion POST"
+    ],
+    "checks_performed": [
+      "Initial independent review: two changed files, AppBottomSheet, consumer and existing tests inspected; Policy Resolver project_aware valid, pass_allowed=true",
+      "GitLab context version 255646 complete, 2/2 changed files, all context pages read in initial review; current source and target SHAs rechecked",
+      "git diff --check BASE HEAD: exit 0 in initial review and this verification",
+      "Focused Vue Test Utils/Vitest DOM reproduction on byte-identical HEAD component: 2/2 pass; existing component tests: 2/2 pass",
+      "GitLab unified diff hunks compared byte for byte with immutable BASE..HEAD Git hunks after header normalization"
+    ],
+    "gaps": [],
+    "limitations": [
+      "DOM verification establishes contradictory ARIA state, not specific screen-reader announcements or page-level WCAG conformance",
+      "No CI pipeline was present for this MR at initial review",
+      "Version-bound patch was reconstructed from immutable Git objects and compared with the current GitLab diff; direct historical raw-file endpoint is unavailable on deployed MCP",
+      "Review State is stored only in local FileNoteBackend fixture, not in GitLab"
+    ],
+    "modules": [
+      "repository",
+      "agro-frontend"
+    ]
+  }
+}

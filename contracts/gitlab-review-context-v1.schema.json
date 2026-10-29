@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dcst3am-eng.example/contracts/gitlab-review-context-v1.schema.json",
+  "title": "UER GitLab MR Review Context v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "mr_iid", "source_branch", "target_branch", "diff_version", "current", "versions", "commits", "diff", "discussions", "retrieval"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "project_id": { "type": "integer", "minimum": 1 },
+    "mr_iid": { "type": "integer", "minimum": 1 },
+    "source_branch": { "type": "string", "minLength": 1 },
+    "target_branch": { "type": "string", "minLength": 1 },
+    "diff_version": { "$ref": "#/$defs/version" },
+    "current": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mr_head_sha", "target_head_sha", "observed_at"],
+      "properties": {
+        "mr_head_sha": { "$ref": "#/$defs/sha" },
+        "target_head_sha": { "$ref": "#/$defs/sha" },
+        "observed_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "versions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/version" } },
+    "commits": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "parent_ids"],
+        "properties": { "id": { "$ref": "#/$defs/sha" }, "parent_ids": { "type": "array", "items": { "$ref": "#/$defs/sha" } } }
+      }
+    },
+    "diff": {
+      "type": "object", "additionalProperties": false,
+      "required": ["complete", "overflow", "reasons", "expected_files", "returned_files", "files"],
+      "properties": {
+        "complete": { "type": "boolean" },
+        "overflow": { "type": "boolean" },
+        "reasons": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "expected_files": { "type": ["integer", "null"], "minimum": 0 },
+        "returned_files": { "type": "integer", "minimum": 0 },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/diff_file" } }
+      },
+      "allOf": [{
+        "if": { "properties": { "complete": { "const": true } }, "required": ["complete"] },
+        "then": { "properties": {
+          "overflow": { "const": false },
+          "reasons": { "maxItems": 0 },
+          "expected_files": { "type": "integer" },
+          "files": { "items": { "properties": { "collapsed": { "const": false }, "too_large": { "const": false } } } }
+        } }
+      }]
+    },
+    "discussions": { "type": "array", "items": { "$ref": "#/$defs/discussion" } },
+    "retrieval": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "started_at", "finished_at"],
+      "properties": {
+        "source": { "const": "gitlab-reviewer-mcp" },
+        "started_at": { "type": "string", "format": "date-time" },
+        "finished_at": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "$defs": {
+    "sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "version": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "base_sha", "target_sha", "head_sha", "state", "created_at"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "base_sha": { "$ref": "#/$defs/sha" },
+        "target_sha": { "$ref": "#/$defs/sha" },
+        "head_sha": { "$ref": "#/$defs/sha" },
+        "state": { "type": "string", "minLength": 1 },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "diff_file": {
+      "type": "object", "additionalProperties": false,
+      "required": ["old_path", "new_path", "collapsed", "too_large"],
+      "properties": {
+        "old_path": { "type": "string" },
+        "new_path": { "type": "string" },
+        "collapsed": { "type": "boolean" },
+        "too_large": { "type": "boolean" }
+      }
+    },
+    "discussion": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "individual_note", "notes"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "individual_note": { "type": "boolean" },
+        "notes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/note" } }
+      }
+    },
+    "note": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "body", "author", "created_at", "updated_at", "resolvable", "resolved"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "body": { "type": "string" },
+        "author": {
+          "type": "object", "required": ["id", "name", "username"],
+          "properties": {
+            "id": { "type": "integer", "minimum": 1 },
+            "name": { "type": "string" },
+            "username": { "type": "string", "minLength": 1 }
+          }
+        },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "resolvable": { "type": "boolean" },
+        "resolved": { "type": ["boolean", "null"] }
+      }
+    }
+  }
+}

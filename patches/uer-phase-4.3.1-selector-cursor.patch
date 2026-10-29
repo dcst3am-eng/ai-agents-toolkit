@@ -1,0 +1,53 @@
+--- a/src/tools/get_mr_review_context_page.ts
++++ b/src/tools/get_mr_review_context_page.ts
+@@ -336,6 +336,8 @@
+             mrIid: input.mrIid,
+             versionId: version.id,
+             section: input.section,
++            discussionId: input.discussionId,
++            filePath: input.filePath,
+             sourceSha: first.source_sha,
+             targetSha: first.target_sha,
+             digest,
+--- a/src/tools/__tests__/get_mr_review_context_page.test.ts
++++ b/src/tools/__tests__/get_mr_review_context_page.test.ts
+@@ -238,6 +238,39 @@
+     expect(file.source_complete).toBe(true);
+   });
+ 
++  it("continues a selected discussion with replies across fragments", async () => {
++    const client = fixtureClient({
++      discussions: [
++        discussion(1),
++        discussion(2, [note(2, "x".repeat(5_000)), note(3, "reply")]),
++      ],
++    });
++    let cursor: string | null = null;
++    let serialized = "";
++    let pages = 0;
++    do {
++      const result = page(
++        await getMrReviewContextPage(client, {
++          ...input,
++          discussionId: "thread-2",
++          maxChars: 2_000,
++          ...(cursor ? { cursor } : {}),
++        }),
++      );
++      serialized += result.fragment;
++      cursor = result.next_cursor;
++      pages++;
++      expect(pages).toBeLessThan(20);
++    } while (cursor);
++    const selected = JSON.parse(serialized) as ReturnType<typeof discussion>;
++    expect(pages).toBeGreaterThan(1);
++    expect(selected.id).toBe("thread-2");
++    expect(selected.notes.map((item) => item.body)).toEqual([
++      "x".repeat(5_000),
++      "reply",
++    ]);
++  });
++
+   it("does not expose partial data after an API page error", async () => {
+     const result = await getMrReviewContextPage(
+       fixtureClient({ failDiscussions: true }),

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UER Incremental Review Plan v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "review_type", "strategy", "checked_shas", "changed_files", "current_mr_files", "target_branch_changes", "findings", "new_risk_areas", "reusable_evidence", "stale_evidence", "mandatory_checks", "coverage_gaps", "reasons_for_escalation", "limitations"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "review_type": {"enum": ["initial", "follow_up"]},
+    "strategy": {"enum": ["targeted", "expanded", "full"]},
+    "checked_shas": {
+      "type": "object", "additionalProperties": false,
+      "required": ["base_sha", "start_sha", "head_sha", "target_head_sha", "diff_version_id", "policy_revision"],
+      "properties": {
+        "base_sha": {"$ref": "#/$defs/sha"}, "start_sha": {"$ref": "#/$defs/sha"},
+        "head_sha": {"$ref": "#/$defs/sha"}, "target_head_sha": {"$ref": "#/$defs/sha"},
+        "diff_version_id": {"type": "integer", "minimum": 1},
+        "policy_revision": {"$ref": "#/$defs/sha"}
+      }
+    },
+    "changed_files": {"type": "array", "items": {"$ref": "#/$defs/file"}},
+    "current_mr_files": {"type": "array", "items": {"$ref": "#/$defs/file"}},
+    "target_branch_changes": {"type": "array", "items": {"$ref": "#/$defs/file"}},
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding_action"}},
+    "new_risk_areas": {"$ref": "#/$defs/strings"},
+    "reusable_evidence": {"$ref": "#/$defs/strings"},
+    "stale_evidence": {"$ref": "#/$defs/strings"},
+    "mandatory_checks": {"$ref": "#/$defs/strings"},
+    "coverage_gaps": {"$ref": "#/$defs/strings"},
+    "reasons_for_escalation": {"$ref": "#/$defs/strings"},
+    "limitations": {"$ref": "#/$defs/strings"}
+  },
+  "$defs": {
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "strings": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "file": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "old_path", "new_path", "old_lines", "new_lines"],
+      "properties": {
+        "status": {"enum": ["A", "M", "D", "R", "C", "T", "U", "MR"]},
+        "old_path": {"type": "string"}, "new_path": {"type": "string"},
+        "old_lines": {"type": "array", "items": {"$ref": "#/$defs/range"}},
+        "new_lines": {"type": "array", "items": {"$ref": "#/$defs/range"}}
+      }
+    },
+    "range": {"type": "array", "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "integer", "minimum": 0}], "items": false, "minItems": 2, "maxItems": 2},
+    "finding_action": {
+      "type": "object", "additionalProperties": false,
+      "required": ["finding_id", "action", "reason"],
+      "properties": {
+        "finding_id": {"type": "string", "minLength": 1},
+        "action": {"enum": ["revalidate_fix", "verify_still_present", "investigate_regression", "reassess_applicability", "preserve_subject_to_freshness", "require_additional_evidence"]},
+        "reason": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "git_snapshot": {
+    "base_sha": "42041b8c5543ff72bf61919fe5618d698947089a",
+    "diff_version_id": 255646,
+    "head_sha": "623041869d5314e906dc1e26e32a0b92dcda6b7d",
+    "start_sha": "42041b8c5543ff72bf61919fe5618d698947089a",
+    "target_branch_head_sha": "42041b8c5543ff72bf61919fe5618d698947089a"
+  },
+  "items": [
+    {
+      "action": "create",
+      "approval_reference": null,
+      "body": "In mobile mode, `aria-expanded` remains false when `open` is true, while the controlled content is visible in the bottom sheet. Keep the state aligned with the visible content and cover the mobile-open case in the test.",
+      "disposition": "Required Fix",
+      "evidence_level": "verified",
+      "existing_discussion_id": null,
+      "finding_id": "F-0001",
+      "fingerprint": "80dd4332883b66c61001182fed83342290313de37ecc025d099e1a6a756ee366",
+      "line": 39,
+      "new_line": 39,
+      "new_path": "resources/agro/app/src/shared/ui/AppDisclosure/AppDisclosure.vue",
+      "old_line": null,
+      "old_path": "resources/agro/app/src/shared/ui/AppDisclosure/AppDisclosure.vue",
+      "reason": null,
+      "severity": "P2",
+      "side": "new",
+      "status": "READY"
+    }
+  ],
+  "mr_iid": 6249,
+  "plan_digest": "c2f675317a3598a337ac74c07f791c58f93e0cfd6431fe3c4c1350cd597fbd3a",
+  "project_id": 388,
+  "review_id": "UER-388-6249-255646-6230418-initial",
+  "review_state_id": "UER-388-6249-255646-6230418-initial-state-v1",
+  "schema_version": 1
+}

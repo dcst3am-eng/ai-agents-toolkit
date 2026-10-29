@@ -1,0 +1,110 @@
+{
+  "coverage": {
+    "modules": [
+      "repository",
+      "agro-frontend"
+    ],
+    "applied_rules": [
+      "AGRO-LEGACY-001",
+      "AGRO-ARCH-001"
+    ],
+    "checks_performed": [
+      "Review type: follow_up; READY incremental plan with expanded scope and revalidate_fix action; existing independent review reused without rerunning Engineering Review.",
+      "Independent review of both changed paths and relevant dependency closure; no new verified defects; target Policy Resolver project_aware/valid/pass_allowed=true, exit 0.",
+      "docker compose exec -T web sh -lc 'cd resources/agro/app && npm run test -- src/shared/ui/AppDisclosure/AppDisclosure.spec.ts src/shared/ui/AppBottomSheet/AppBottomSheet.spec.ts' — prior focused run on clean exact HEAD: 4/4 PASS, 2 files, exit 0.",
+      "Prior git diff --check BASE HEAD and source/config byte identity check: exit 0.",
+      "Lifecycle verification: current GitLab source, target, base and diff version match reviewed full SHAs; MR opened Draft; original discussion and trusted append-only history read; no equivalent follow-up or duplicate publication present before persistence."
+    ],
+    "checks_not_performed": [
+      "NOT_RUN: broad npm run test and npm run verify:ci; full typecheck/lint/build; integration/E2E; browser, screen reader and installed-PWA checks.",
+      "NOT_RUN: regression assertions rerun on the old defective HEAD.",
+      "BLOCKED: controlled MCP create_mr_discussion_reply and resolve_mr_discussion are unavailable; no discussion write attempted."
+    ],
+    "gaps": [],
+    "limitations": [
+      "Engineering Pass applies only to the reviewed two-file diff and relevant dependency closure; it is not approval, merge readiness, full-application audit or migration completion.",
+      "Focused jsdom evidence does not prove browser focus lifecycle, assistive-technology speech, page-wide WCAG or installed-PWA behavior. No MR CI pipeline was present.",
+      "GitLab Notes reads are non-atomic; trusted reader performs complete repeated traversal and exact note-ID verification. Prior wholesale history deletion cannot be excluded without an external anchor.",
+      "State v1 has no dedicated review_type or FIXED_VERIFIED enum. follow_up is recorded in review identity/coverage and FIXED_VERIFIED in finding evidence; schema status resolved denotes technical finding closure, independent of GitLab discussion.resolved.",
+      "No substantive developer reply exists; only original finding 307142 and system line-change note 307149 were considered. No developer-reply resolution proposal or human risk acceptance was fabricated.",
+      "Private role-scoped MCP profiles are available, but the trusted local pilot does not establish full OS isolation."
+    ]
+  },
+  "findings": [
+    {
+      "description": "At mobile=true and open=true the trigger renders aria-expanded=false while its aria-controls target is present inside the open bottom-sheet dialog. BASE rendered aria-expanded from open, so this mismatch is introduced by MR !6249. The DOM state contradicts the visible controlled content; assistive-technology output was not tested.",
+      "discussion_id": "fad8a76cd161797aef2bb45b524ed3b7fe3cabd0",
+      "disposition": "Required Fix",
+      "evidence_level": "verified",
+      "evidence_refs": [
+        "Technical result: FIXED_VERIFIED (fixed_verified); State v1 finding status: resolved; GitLab discussion status remains independent.",
+        "Independent follow-up review: codex thread 01a1877d-5f84-7e70-b28e-d46e42b7b34a, completed 2026-10-29T11:53:37Z; report /private/tmp/uer6249-independent-review.md sha256:a50d8a4775a26a8415d4400419eff82e1d34b2a6c4ba63f2137bbf2a975b78ff",
+        "http://gitlab.lwo.by/smirnov_u/boxib/-/blob/126b65825c959200425d8cb3b7bf9b20a23662b5/resources/agro/app/src/shared/ui/AppDisclosure/AppDisclosure.vue#L39",
+        "http://gitlab.lwo.by/smirnov_u/boxib/-/blob/126b65825c959200425d8cb3b7bf9b20a23662b5/resources/agro/app/src/shared/ui/AppDisclosure/AppDisclosure.spec.ts#L39",
+        "Focused Docker verification on exact HEAD 126b65825c959200425d8cb3b7bf9b20a23662b5: AppDisclosure.spec.ts + AppBottomSheet.spec.ts, 2 files, 4/4 PASS, exit 0; full command and result retained in the independent report and source chat.",
+        "Prior defect causality rechecked in the independent review: mobile open uses the same open state for aria-expanded, bottom-sheet visibility and the controlled target; regression assertions cover false -> true -> false; desktop relationship and dependent contracts inspected."
+      ],
+      "id": "F-0001",
+      "location": {
+        "file": "resources/agro/app/src/shared/ui/AppDisclosure/AppDisclosure.vue",
+        "line": 39
+      },
+      "rule_id": null,
+      "severity": "P2",
+      "status": "resolved"
+    }
+  ],
+  "git_snapshot": {
+    "base_sha": "42041b8c5543ff72bf61919fe5618d698947089a",
+    "target_sha": "42041b8c5543ff72bf61919fe5618d698947089a",
+    "head_sha": "126b65825c959200425d8cb3b7bf9b20a23662b5",
+    "diff_version_id": 255751,
+    "target_branch_head_sha": "42041b8c5543ff72bf61919fe5618d698947089a",
+    "policy_revision": "42041b8c5543ff72bf61919fe5618d698947089a",
+    "code_revision": "126b65825c959200425d8cb3b7bf9b20a23662b5"
+  },
+  "iteration": 4,
+  "mr_iid": 6249,
+  "parent_snapshot_id": "publication-7ff22b1d6440f998b6dbeb8e",
+  "project_id": 388,
+  "publication_attempts": [
+    {
+      "approval_reference": "grant-4c6899d404aaba6d48b3b84a7540ed34",
+      "finding_id": "F-0001",
+      "fingerprint": "80dd4332883b66c61001182fed83342290313de37ecc025d099e1a6a756ee366",
+      "source_review_id": "UER-388-6249-255646-6230418-initial",
+      "source_snapshot_id": "UER-388-6249-255646-6230418-initial-state-v1"
+    }
+  ],
+  "publication_records": [
+    {
+      "approval_reference": "grant-4c6899d404aaba6d48b3b84a7540ed34",
+      "discussion_id": "fad8a76cd161797aef2bb45b524ed3b7fe3cabd0",
+      "finding_id": "F-0001",
+      "fingerprint": "80dd4332883b66c61001182fed83342290313de37ecc025d099e1a6a756ee366",
+      "note_id": 307142,
+      "source_review_id": "UER-388-6249-255646-6230418-initial",
+      "source_snapshot_id": "UER-388-6249-255646-6230418-initial-state-v1",
+      "verification": "read_after_write"
+    }
+  ],
+  "review_id": "UER-388-6249-255751-126b6582-follow_up",
+  "reviewer": {
+    "adapter_revision": "798f57ac41dcacff949aa533d1195876a756f316",
+    "completed_at": "2026-10-29T11:53:37Z",
+    "core_skill_version": "0.1",
+    "policy_status": "valid",
+    "review_mode": "git_snapshot",
+    "state_schema_version": 1
+  },
+  "schema_version": 1,
+  "snapshot_id": "UER-388-6249-255751-126b6582-follow_up-state-v1",
+  "snapshot_kind": "review",
+  "verdict": {
+    "engineering": "Pass",
+    "reasons": [
+      "Follow-up independent review confirms F-0001 FIXED_VERIFIED at 126b65825c959200425d8cb3b7bf9b20a23662b5; no new confirmed defects; focused tests 4/4 PASS, exit 0."
+    ],
+    "unconfirmed_areas": []
+  }
+}

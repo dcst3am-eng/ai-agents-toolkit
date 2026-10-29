@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UER Review State v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "review_id", "snapshot_id", "project_id", "mr_iid", "iteration", "parent_snapshot_id", "git_snapshot", "reviewer", "findings", "coverage", "verdict"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "snapshot_kind": {"enum": ["review", "publication"]},
+    "review_id": {"$ref": "#/$defs/id"},
+    "snapshot_id": {"$ref": "#/$defs/id"},
+    "project_id": {"type": "integer", "minimum": 1},
+    "mr_iid": {"type": "integer", "minimum": 1},
+    "iteration": {"type": "integer", "minimum": 1},
+    "parent_snapshot_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+    "git_snapshot": {
+      "type": "object", "additionalProperties": false,
+      "required": ["base_sha", "target_sha", "head_sha", "diff_version_id", "target_branch_head_sha", "policy_revision", "code_revision"],
+      "properties": {
+        "base_sha": {"$ref": "#/$defs/sha"}, "target_sha": {"$ref": "#/$defs/sha"},
+        "head_sha": {"$ref": "#/$defs/sha"}, "diff_version_id": {"type": "integer", "minimum": 1},
+        "target_branch_head_sha": {"$ref": "#/$defs/sha"},
+        "policy_revision": {"$ref": "#/$defs/sha"}, "code_revision": {"$ref": "#/$defs/sha"}
+      }
+    },
+    "reviewer": {
+      "type": "object", "additionalProperties": false,
+      "required": ["core_skill_version", "state_schema_version", "adapter_revision", "policy_status", "review_mode", "completed_at"],
+      "properties": {
+        "core_skill_version": {"type": "string", "minLength": 1, "maxLength": 64},
+        "state_schema_version": {"const": 1},
+        "adapter_revision": {"anyOf": [{"$ref": "#/$defs/sha"}, {"type": "null"}]},
+        "policy_status": {"enum": ["missing", "valid", "invalid", "unavailable", "incompatible"]},
+        "review_mode": {"enum": ["git_snapshot", "local_experimental"]},
+        "completed_at": {"type": "string", "format": "date-time"}
+      }
+    },
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+    "resolution_records": {"type": "array", "items": {"type": "object"}},
+    "resolution_decisions": {"type": "array", "items": {"type": "object"}},
+    "publication_records": {"type": "array", "items": {"$ref": "#/$defs/publication_record"}},
+    "publication_attempts": {"type": "array", "items": {"$ref": "#/$defs/publication_attempt"}},
+    "coverage": {
+      "type": "object", "additionalProperties": false,
+      "required": ["modules", "applied_rules", "checks_performed", "checks_not_performed", "gaps", "limitations"],
+      "properties": {
+        "modules": {"$ref": "#/$defs/strings"}, "applied_rules": {"$ref": "#/$defs/strings"},
+        "checks_performed": {"$ref": "#/$defs/strings"}, "checks_not_performed": {"$ref": "#/$defs/strings"},
+        "gaps": {"$ref": "#/$defs/strings"}, "limitations": {"$ref": "#/$defs/strings"}
+      }
+    },
+    "verdict": {
+      "type": "object", "additionalProperties": false,
+      "required": ["engineering", "reasons", "unconfirmed_areas"],
+      "properties": {
+        "engineering": {"enum": ["Pass", "Changes required", "Inconclusive"]},
+        "reasons": {"$ref": "#/$defs/strings"}, "unconfirmed_areas": {"$ref": "#/$defs/strings"}
+      }
+    }
+  },
+  "$defs": {
+    "publication_attempt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source_review_id", "source_snapshot_id", "finding_id", "fingerprint", "approval_reference"],
+      "properties": {
+        "source_review_id": {"$ref": "#/$defs/id"},
+        "source_snapshot_id": {"$ref": "#/$defs/id"},
+        "finding_id": {"$ref": "#/$defs/id"},
+        "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "approval_reference": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "publication_record": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source_review_id", "source_snapshot_id", "finding_id", "fingerprint", "discussion_id", "note_id", "approval_reference", "verification"],
+      "properties": {
+        "source_review_id": {"$ref": "#/$defs/id"},
+        "source_snapshot_id": {"$ref": "#/$defs/id"},
+        "finding_id": {"$ref": "#/$defs/id"},
+        "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "discussion_id": {"$ref": "#/$defs/id"},
+        "note_id": {"type": "integer", "minimum": 1},
+        "approval_reference": {"type": "string", "minLength": 1, "maxLength": 256},
+        "verification": {"const": "read_after_write"}
+      }
+    },
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "strings": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2048}},
+    "finding_comment": {
+      "type": "object", "additionalProperties": false,
+      "required": ["title", "problem", "condition", "actual", "expected", "impact", "change", "language", "category", "constraints", "acceptance_criteria", "limitations"],
+      "properties": {
+        "title": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "problem": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "condition": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "actual": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "expected": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "impact": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "change": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "language": {"enum": ["ru", "en"]},
+        "category": {"enum": ["Functional Regression", "Architecture Violation", "Accessibility", "Security", "Performance", "API Contract", "Testing", "Maintainability"]},
+        "constraints": {"type": "array", "maxItems": 12, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
+        "acceptance_criteria": {"type": "array", "maxItems": 12, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 1024}, "minItems": 1},
+        "limitations": {"type": "array", "maxItems": 12, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 1024}}
+      }
+    },
+    "finding": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "rule_id", "severity", "disposition", "evidence_level", "description", "location", "evidence_refs", "status", "discussion_id"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "rule_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "severity": {"enum": ["P0", "P1", "P2", "P3"]},
+        "disposition": {"enum": ["Required Fix", "Recommended", "Opportunity"]},
+        "evidence_level": {"enum": ["verified", "derived"]},
+        "description": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "comment": {"$ref": "#/$defs/finding_comment"},
+        "location": {
+          "type": "object", "additionalProperties": false, "minProperties": 1,
+          "properties": {
+            "file": {"type": "string", "minLength": 1, "maxLength": 1024},
+            "line": {"type": "integer", "minimum": 1},
+            "symbol": {"type": "string", "minLength": 1, "maxLength": 256},
+            "other": {"type": "string", "minLength": 1, "maxLength": 512}
+          }
+        },
+        "evidence_refs": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "maxLength": 2048}},
+        "status": {"enum": ["open", "resolved", "dismissed"]},
+        "discussion_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]}
+      }
+    }
+  }
+}
