@@ -11,7 +11,7 @@
 | Project Adapter | `.review/adapter.yaml` в проверяемом проекте | Декларативные правила проекта по схеме Adapter v1; при отсутствии работает Generic Review |
 | Project Instructions | `AGENTS.md` / `AGENTS.override.md` в проверяемом проекте | Применимые инструкции от корня до каталогов проверяемых файлов |
 
-Review State Store, Engineering Decision Registry и специализированные Skills остаются отдельными будущими частями архитектуры. В этой версии нет их формата, хранилища или интеграций с GitLab/Redmine.
+GitLab lifecycle включает append-only Review State, Incremental Re-Review, Evidence Validation и контролируемые публикацию, ответ и закрытие обсуждения. Родительский workflow управляет GitLab, независимый reviewer анализирует код read-only. Принятая модель и ограничения описаны в [Hybrid GitLab Lifecycle](docs/uer-hybrid-gitlab-lifecycle-v1.md), формат комментариев — в [GitLab comment format](docs/uer-gitlab-comment-format.md). Это не авторизация на approve, merge или принятие риска.
 
 Роль агента лишь требует явно открыть `$uer-review` и соблюдать запреты. Методология и формат Engineering Report находятся в Skill, чтобы не поддерживать две копии правил. Если Skill не загрузился, агент должен завершить ревью с `Inconclusive`.
 
@@ -21,11 +21,13 @@ UER v0.1 поддерживает **Git Snapshot Review**: явные полны
 
 Local Worktree Review (`--worktree` и отдельный `read`) — **Experimental**, вне поддерживаемых сценариев v0.1. Подтверждённое ограничение: вызов `read` не привязан к конкретному вызову `resolve`, поэтому безопасное чтение файла по digest само по себе не доказывает целостность всего локального policy handoff. Экспериментальный режим нельзя представлять как завершённый или безопасный для пилота v0.1. Global Invariants, Evidence Validation и проверки Git Snapshot Review остаются обязательными.
 
-Условия пилота и перечень незакоммиченных файлов приведены в [Foundation closure](docs/uer-v0.1-foundation-closure.md).
+Исторические условия первого пилота приведены в [Foundation closure](docs/uer-v0.1-foundation-closure.md); текущий эксплуатационный статус — в [Hybrid GitLab Lifecycle](docs/uer-hybrid-gitlab-lifecycle-v1.md).
 
 ## Использование в этом репозитории
 
-Codex обнаруживает репозиторный Skill в `.agents/skills/` и агент в `.codex/agents/`. Для поддерживаемого v0.1 ревью передайте репозиторий и уже зафиксированные полные `BASE_SHA`, `TARGET_SHA`, `HEAD_SHA`: «Запусти `universal_reviewer` в read-only контексте; проверь `BASE_SHA..HEAD_SHA`, используя доверенный `TARGET_SHA` как Policy Snapshot; верни Engineering Report». Не используйте изменяемый текущий diff как поддерживаемый вход v0.1.
+В чате обычного проекта Codex Desktop напишите **«Проверь MR <IID>»**. Установленный `uer-review` определяет GitLab project по remote, получает SHA и полный контекст через MCP, загружает доверенную политику target, восстанавливает State и запускает существующего `universal_reviewer` для Initial или Incremental Review. SHA, diff version и внутренние JSON подготавливает родительский workflow. При неоднозначном project достаточно ссылки на MR. Для ревью диапазона Git без MR по-прежнему нужны фиксированные полные BASE/TARGET/HEAD.
+
+Публикация, сохранение State, технические ответы и resolve выполняются существующим контролируемым оператором только при действующей авторизации, подписанной Hybrid Policy и подходящем capability profile. При отсутствии настройки результат read-only ревью остаётся доступен, а запись требует настройки/подтверждения. Merge и принятие подтверждённого риска требуют человека. Автоматический approve не подтверждён и заблокирован отсутствием необходимых MCP capabilities.
 
 Для ревью других проектов установите ссылки в пользовательские каталоги Codex **только по своему решению**:
 
