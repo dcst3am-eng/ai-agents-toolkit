@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts" / "install-local.sh"
 SKILL = ROOT / ".agents" / "skills" / "uer-review" / "SKILL.md"
+GIT_SKILL = ROOT / ".agents" / "skills" / "git-change-management" / "SKILL.md"
 AGENT = ROOT / ".codex" / "agents" / "universal-reviewer.toml"
 
 
@@ -50,9 +51,38 @@ class FoundationTests(unittest.TestCase):
             agent_link = home / ".codex" / "agents" / "universal-reviewer.toml"
             self.assertTrue(skill_link.is_symlink())
             self.assertEqual(skill_link.resolve(), SKILL.parent)
+            git_link = home / ".agents" / "skills" / "git-change-management"
+            self.assertTrue(git_link.is_symlink())
+            self.assertEqual(git_link.readlink(), GIT_SKILL.parent)
+            self.assertEqual(git_link.resolve(), GIT_SKILL.parent)
             self.assertTrue(agent_link.is_symlink())
             self.assertEqual(agent_link.resolve(), AGENT)
             self.assertFalse((home / ".codex" / "config.toml").exists())
+
+    def test_git_skill_conflicts_do_not_partially_install(self) -> None:
+        for kind in ("file", "directory", "broken-link", "other-link"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                target = home / ".agents" / "skills" / "git-change-management"
+                target.parent.mkdir(parents=True)
+                if kind == "file":
+                    target.write_text("user-owned", encoding="utf-8")
+                elif kind == "directory":
+                    target.mkdir()
+                    (target / "SKILL.md").write_text("user-owned", encoding="utf-8")
+                else:
+                    target.symlink_to(SKILL.parent if kind == "other-link" else home / "missing")
+                result = self.run_installer(home)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertTrue(target.exists() or target.is_symlink())
+                if kind == "file":
+                    self.assertEqual(target.read_text(), "user-owned")
+                elif kind == "directory":
+                    self.assertEqual((target / "SKILL.md").read_text(), "user-owned")
+                else:
+                    self.assertEqual(target.readlink(), SKILL.parent if kind == "other-link" else home / "missing")
+                self.assertFalse((home / ".agents" / "skills" / "uer-review").exists())
+                self.assertFalse((home / ".codex" / "agents").exists())
 
     def test_conflict_preflight_does_not_replace_or_partially_install(self) -> None:
         with tempfile.TemporaryDirectory(prefix="uer conflict ") as directory:
@@ -74,10 +104,12 @@ class FoundationTests(unittest.TestCase):
             target_home = root / "target home"
             (source_repo / "scripts").mkdir(parents=True)
             (source_repo / ".agents" / "skills" / "uer-review").mkdir(parents=True)
+            (source_repo / ".agents" / "skills" / "git-change-management").mkdir(parents=True)
             (source_repo / ".codex" / "agents").mkdir(parents=True)
             target_home.mkdir()
             shutil.copy2(INSTALLER, source_repo / "scripts" / INSTALLER.name)
             shutil.copy2(SKILL, source_repo / ".agents" / "skills" / "uer-review" / "SKILL.md")
+            shutil.copy2(GIT_SKILL, source_repo / ".agents" / "skills" / "git-change-management" / "SKILL.md")
             shutil.copy2(AGENT, source_repo / ".codex" / "agents" / AGENT.name)
 
             result = self.run_installer(target_home, source_repo / "scripts" / INSTALLER.name)

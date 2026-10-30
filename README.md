@@ -35,9 +35,35 @@ Local Worktree Review (`--worktree` и отдельный `read`) — **Experime
 bash scripts/install-local.sh --target-home "$HOME"
 ```
 
-Installer создаёт ссылки `~/.agents/skills/uer-review` и `~/.codex/agents/universal-reviewer.toml`. Он предварительно проверяет обе цели, не перезаписывает существующие файлы или ссылки, повторный запуск с теми же ссылками безопасен. Путь к репозиторию должен оставаться доступным: перенос репозитория сделает абсолютные ссылки недействительными. Installer не редактирует `~/.codex/config.toml`. Если новая роль не видна в текущем сеансе, откройте новый сеанс Codex.
+Installer создаёт ссылки `~/.agents/skills/uer-review`, `~/.agents/skills/git-change-management` и `~/.codex/agents/universal-reviewer.toml`. Он предварительно проверяет все цели, не перезаписывает существующие файлы или ссылки, повторный запуск с теми же ссылками безопасен. Путь к репозиторию должен оставаться доступным: перенос репозитория сделает абсолютные ссылки недействительными. Installer не редактирует `~/.codex/config.toml` и глобальный `AGENTS.md`. Если новая роль или Skill не видны в текущем сеансе, откройте новый сеанс Codex.
 
 В проверенной версии CLI `0.164.0-alpha.11.1` обычный запуск обнаружил репозиторную роль. Запуск с `--ignore-user-config` без временной регистрации через `-c agents.universal_reviewer.config_file=...` вернул `unknown agent_type`; этот режим не проверялся как способ установки.
+
+## Git Change Management
+
+Skill [git-change-management](.agents/skills/git-change-management/SKILL.md) управляет выборочным staging, сверяет ветку `iss_<task_number>` с Redmine ID и проверяет обязательную заключительную строку сообщения `refs #<task_number> BUGID: <task_number>`. Commit и push требуют отдельных явных разрешений; чужое содержимое индекса и побочные файлы должны сохраняться.
+
+Исходники находятся в `.agents/skills/git-change-management/`. Общий installer выше подключает их через абсолютную ссылку `$HOME/.agents/skills/git-change-management`; дополнительная копия в `~/.codex/skills` не нужна. Изменения исходников сразу доступны через ссылку без повторной установки. Обновление списка Skills в работающем Codex может потребовать нового сеанса.
+
+В CLI `0.164.0` запрос `skills/list` из `/private/tmp` обнаружил Skill со `scope=user` и `enabled=true`, указывающий на исходники репозитория. Это подтверждает глобальное обнаружение, но не автоматический выбор Skill моделью. Пользовательский путь и поддержка symbolic links описаны в [документации Codex Skills](https://learn.chatgpt.com/docs/build-skills).
+
+Чтобы применять Skill во всех проектах, добавьте в существующий `$HOME/.codex/AGENTS.md` краткие правила: применять `git-change-management` к Git-backed implementation tasks, сохранять пользовательские изменения и staged content, требовать явное разрешение на commit и отдельное разрешение на push, соблюдать совместимые Git-конвенции проекта. Installer глобальные инструкции автоматически не меняет.
+
+Из каталога проверяемого Git-репозитория можно запустить read-only preflight:
+
+```bash
+python3 "$HOME/.agents/skills/git-change-management/scripts/preflight.py" --message /absolute/path/to/message.txt
+```
+
+Preflight использует только стандартную библиотеку Python 3 и Git; он не подтверждает авторизацию, принадлежность staged-файлов задаче, отсутствие секретов или смысловую точность сообщения. Отдельный запуск unit- и Git workflow-тестов в образе проверки:
+
+```bash
+docker run --rm --mount type=bind,src="$PWD",dst=/workspace,readonly \
+  ai-agents-toolkit-checks python -m unittest discover \
+  -s .agents/skills/git-change-management/tests -v
+```
+
+Эти тесты также включены в общую проверку ниже; тестовые коммиты создаются только во временных Git-репозиториях контейнера.
 
 ## Проверка
 
