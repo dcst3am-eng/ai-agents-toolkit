@@ -10,7 +10,9 @@ import stat
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+COMPONENT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(COMPONENT))
+sys.path.insert(0, str(COMPONENT / "src"))
 
 from uer_hybrid.policy import PolicyAuthority, VALIDATOR  # noqa: E402
 from uer_state.validation import canonical_bytes  # noqa: E402

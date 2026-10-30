@@ -11,7 +11,7 @@ from jsonschema import Draft202012Validator
 from uer_state.validation import canonical_bytes
 
 
-SCHEMA = json.loads((Path(__file__).resolve().parents[1] / "contracts/hybrid-execution-policy-v1.schema.json").read_text())
+SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "contracts/hybrid-execution-policy-v1.schema.json").read_text())
 VALIDATOR = Draft202012Validator(SCHEMA)
 ORDER = {"disabled": 0, "manual": 1, "automatic": 2}
 

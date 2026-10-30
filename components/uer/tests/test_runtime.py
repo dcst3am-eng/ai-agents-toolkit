@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 SKILL = ROOT / ".agents/skills/uer-review"
 PREPARE = SKILL / "scripts/runtime.py"
 LAUNCHER = SKILL / "scripts/run-resolver.sh"
@@ -108,6 +108,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(json.loads(first.stdout)["status"], "prepared")
         marker = self.runtime / ".uer-runtime.json"
         original = marker.read_bytes()
+        self.assertEqual(json.loads(original)["requirements_sha256"],
+                         "a9dbdae0da48aec5a383225082acd55301e606d9edd7a3c8a84615a0f3ec2c46")
         second = run(*command)
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(json.loads(second.stdout)["status"], "already_ready")

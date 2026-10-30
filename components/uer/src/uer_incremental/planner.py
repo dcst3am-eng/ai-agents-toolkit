@@ -11,7 +11,7 @@ from uer_state import Recovery
 from .git import ChangedFile, GitReader
 
 
-_SCHEMA = json.loads((Path(__file__).resolve().parents[1] / "contracts/gitlab-review-context-v1.schema.json").read_text())
+_SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "contracts/gitlab-review-context-v1.schema.json").read_text())
 _VALIDATOR = Draft202012Validator(_SCHEMA, format_checker=FormatChecker())
 _POLICY_FILES = {"AGENTS.md", "AGENTS.override.md", "adapter.yaml", "SKILL.md"}
 _DEPENDENCY_FILES = {"composer.json", "composer.lock", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements.txt", "pyproject.toml"}

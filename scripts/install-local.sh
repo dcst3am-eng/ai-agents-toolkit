@@ -1,12 +1,40 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 2 || $1 != "--target-home" ]]; then
-  printf 'Usage: %s --target-home ABSOLUTE_DIRECTORY\n' "$0" >&2
+usage() {
+  printf 'Usage: %s --target-home ABSOLUTE_DIRECTORY [--all | --component NAME ...]\nComponents: uer, git-change-management\n' "$0" >&2
+}
+
+if [[ $# -lt 2 || $1 != "--target-home" ]]; then
+  usage
   exit 2
 fi
 
 target_home=$2
+shift 2
+components=()
+all=false
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --all)
+      all=true
+      shift
+      ;;
+    --component)
+      if [[ $# -lt 2 ]]; then usage; exit 2; fi
+      case $2 in
+        uer|git-change-management) components+=("$2") ;;
+        *) usage; exit 2 ;;
+      esac
+      shift 2
+      ;;
+    *) usage; exit 2 ;;
+  esac
+done
+if $all && [[ ${#components[@]} -gt 0 ]]; then usage; exit 2; fi
+# Preserve the original invocation as an alias for --all.
+if [[ ${#components[@]} -eq 0 ]]; then components=(uer git-change-management); fi
+
 if [[ $target_home != /* || ! -d $target_home ]]; then
   printf 'Target home must be an existing absolute directory: %s\n' "$target_home" >&2
   exit 2
@@ -14,25 +42,28 @@ fi
 
 target_home=$(cd "$target_home" && pwd -P)
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-skill_source="$repo_root/.agents/skills/uer-review"
-git_skill_source="$repo_root/.agents/skills/git-change-management"
-agent_source="$repo_root/.codex/agents/universal-reviewer.toml"
-skill_target="$target_home/.agents/skills/uer-review"
-git_skill_target="$target_home/.agents/skills/git-change-management"
-agent_target="$target_home/.codex/agents/universal-reviewer.toml"
-
-for source in "$skill_source/SKILL.md" "$git_skill_source/SKILL.md" "$agent_source"; do
-  if [[ ! -f $source ]]; then
-    printf 'Missing source: %s\n' "$source" >&2
-    exit 1
-  fi
-done
-
-for directory in "$target_home/.agents" "$target_home/.agents/skills" "$target_home/.codex" "$target_home/.codex/agents"; do
-  if [[ -L $directory || ( -e $directory && ! -d $directory ) ]]; then
-    printf 'Conflicting parent path: %s\n' "$directory" >&2
-    exit 1
-  fi
+sources=()
+targets=()
+labels=()
+uer_selected=false
+git_selected=false
+for component in "${components[@]}"; do
+  case $component in
+    uer)
+      if $uer_selected; then continue; fi
+      uer_selected=true
+      sources+=("$repo_root/.agents/skills/uer-review" "$repo_root/.codex/agents/universal-reviewer.toml")
+      targets+=("$target_home/.agents/skills/uer-review" "$target_home/.codex/agents/universal-reviewer.toml")
+      labels+=(Skill Agent)
+      ;;
+    git-change-management)
+      if $git_selected; then continue; fi
+      git_selected=true
+      sources+=("$repo_root/.agents/skills/git-change-management")
+      targets+=("$target_home/.agents/skills/git-change-management")
+      labels+=(Skill)
+      ;;
+  esac
 done
 
 check_target() {
@@ -46,20 +77,29 @@ check_target() {
   fi
 }
 
-check_target "$skill_source" "$skill_target"
-check_target "$git_skill_source" "$git_skill_target"
-check_target "$agent_source" "$agent_target"
+# Preflight the complete selection before making any filesystem changes.
+for ((i=0; i<${#sources[@]}; i++)); do
+  required=${sources[$i]}
+  if [[ ${labels[$i]} == Skill ]]; then required="$required/SKILL.md"; fi
+  if [[ ! -f $required ]]; then
+    printf 'Missing source: %s\n' "$required" >&2
+    exit 1
+  fi
+  directory=$(dirname "${targets[$i]}")
+  while [[ $directory != "$target_home" ]]; do
+    if [[ -L $directory || ( -e $directory && ! -d $directory ) ]]; then
+      printf 'Conflicting parent path: %s\n' "$directory" >&2
+      exit 1
+    fi
+    directory=$(dirname "$directory")
+  done
+  check_target "${sources[$i]}" "${targets[$i]}"
+done
 
-mkdir -p "$target_home/.agents/skills" "$target_home/.codex/agents"
-
-if [[ ! -L $skill_target ]]; then
-  ln -s "$skill_source" "$skill_target"
-fi
-if [[ ! -L $git_skill_target ]]; then
-  ln -s "$git_skill_source" "$git_skill_target"
-fi
-if [[ ! -L $agent_target ]]; then
-  ln -s "$agent_source" "$agent_target"
-fi
-
-printf 'Skill: %s\nSkill: %s\nAgent: %s\n' "$skill_target" "$git_skill_target" "$agent_target"
+for ((i=0; i<${#sources[@]}; i++)); do
+  mkdir -p "$(dirname "${targets[$i]}")"
+  if [[ ! -L ${targets[$i]} ]]; then
+    ln -s "${sources[$i]}" "${targets[$i]}"
+  fi
+  printf '%s: %s\n' "${labels[$i]}" "${targets[$i]}"
+done

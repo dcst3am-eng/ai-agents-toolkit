@@ -6,7 +6,9 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+COMPONENT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(COMPONENT))
+sys.path.insert(0, str(COMPONENT / "src"))
 
 from scripts.uer_operator_publication import McpProcess, private_file  # noqa: E402
 from uer_hybrid.operator_runner import build_hybrid_executor  # noqa: E402

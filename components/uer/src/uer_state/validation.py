@@ -11,11 +11,11 @@ from .model import ReviewState, StateError
 
 
 MAX_PAYLOAD_BYTES = 128 * 1024
-SCHEMA = json.loads((Path(__file__).resolve().parents[1] / "contracts/review-state-v1.schema.json").read_text())
+SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "contracts/review-state-v1.schema.json").read_text())
 VALIDATOR = Draft202012Validator(SCHEMA, format_checker=FormatChecker())
-RESOLUTION_SCHEMA = json.loads((Path(__file__).resolve().parents[1] / "contracts/finding-resolution-v1.schema.json").read_text())
+RESOLUTION_SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "contracts/finding-resolution-v1.schema.json").read_text())
 RESOLUTION_VALIDATOR = Draft202012Validator(RESOLUTION_SCHEMA, format_checker=FormatChecker())
-DECISION_SCHEMA = json.loads((Path(__file__).resolve().parents[1] / "contracts/finding-resolution-decision-v1.schema.json").read_text())
+DECISION_SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "contracts/finding-resolution-decision-v1.schema.json").read_text())
 DECISION_VALIDATOR = Draft202012Validator(DECISION_SCHEMA, format_checker=FormatChecker())
 SENSITIVE = re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:glpat-|AKIA[0-9A-Z]{16}\b|sk-[A-Za-z0-9]{20,})|authorization\s*:\s*bearer|diff --git |@@ .+ @@", re.IGNORECASE)
 

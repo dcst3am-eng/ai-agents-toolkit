@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 RESOLVER = ROOT / ".agents/skills/uer-review/scripts/adapter_policy.py"
 SPEC = importlib.util.spec_from_file_location("uer_adapter_policy", RESOLVER)
 assert SPEC and SPEC.loader

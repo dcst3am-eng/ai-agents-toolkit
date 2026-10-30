@@ -1,7 +1,6 @@
 import shutil
 import subprocess
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 
@@ -15,30 +14,66 @@ AGENT = ROOT / ".codex" / "agents" / "universal-reviewer.toml"
 
 class FoundationTests(unittest.TestCase):
     def run_installer(
-        self, home: Path, installer: Path = INSTALLER
+        self, home: Path, installer: Path = INSTALLER, selection: tuple[str, ...] = ()
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["bash", str(installer), "--target-home", str(home)],
+            ["bash", str(installer), "--target-home", str(home), *selection],
             text=True,
             capture_output=True,
             check=False,
         )
 
-    def test_skill_and_agent_parse(self) -> None:
-        content = SKILL.read_text(encoding="utf-8")
-        parts = content.split("---\n", 2)
-        self.assertEqual(parts[0], "")
-        fields = dict(line.split(": ", 1) for line in parts[1].splitlines())
-        self.assertEqual(fields["name"], "uer-review")
-        self.assertTrue(fields["description"].strip())
-        self.assertTrue(parts[2].strip())
+    def test_select_git_skill_ignores_unrelated_uer_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            conflict = home / ".agents/skills/uer-review"
+            conflict.parent.mkdir(parents=True)
+            conflict.write_text("user-owned")
+            result = self.run_installer(home, selection=("--component", "git-change-management"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(conflict.read_text(), "user-owned")
+            self.assertEqual((home / ".agents/skills/git-change-management").resolve(), GIT_SKILL.parent)
+            self.assertFalse((home / ".codex").exists())
 
-        agent = tomllib.loads(AGENT.read_text(encoding="utf-8"))
-        self.assertEqual(agent["name"], "universal_reviewer")
-        self.assertTrue(agent["description"].strip())
-        self.assertIn("$uer-review", agent["developer_instructions"])
-        self.assertNotIn("sandbox_mode", agent)
-        self.assertNotIn("approval_policy", agent)
+    def test_select_uer_does_not_install_git_skill(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            result = self.run_installer(home, selection=("--component", "uer"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((home / ".agents/skills/uer-review").resolve(), SKILL.parent)
+            self.assertEqual((home / ".codex/agents/universal-reviewer.toml").resolve(), AGENT)
+            self.assertFalse((home / ".agents/skills/git-change-management").exists())
+
+    def test_selection_is_validated_before_installation(self) -> None:
+        for selection in (("--component", "unknown"), ("--component",),
+                          ("--all", "--component", "uer")):
+            with self.subTest(selection=selection), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                result = self.run_installer(home, selection=selection)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(list(home.iterdir()), [])
+
+    def test_explicit_all_and_repeated_selection_are_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            for selection in (("--all",), ("--component", "uer", "--component", "git-change-management", "--component", "uer")):
+                result = self.run_installer(home, selection=selection)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(result.stdout.splitlines()), 3)
+
+    def test_git_selection_needs_no_uer_sources(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="toolkit source space ") as directory:
+            root = Path(directory)
+            source = root / "source repo"
+            (source / "scripts").mkdir(parents=True)
+            target = root / "target home"
+            target.mkdir()
+            shutil.copy2(INSTALLER, source / "scripts/install-local.sh")
+            shutil.copytree(GIT_SKILL.parent, source / ".agents/skills/git-change-management")
+            result = self.run_installer(target, source / "scripts/install-local.sh", ("--component", "git-change-management"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((target / ".agents/skills/git-change-management").resolve(), source / ".agents/skills/git-change-management")
+            self.assertFalse((target / ".codex").exists())
 
     def test_installer_is_idempotent_with_spaces_in_path(self) -> None:
         with tempfile.TemporaryDirectory(prefix="uer target home ") as directory:

@@ -21,9 +21,9 @@ from uer_state.validation import SENSITIVE, canonical_bytes
 from .comments import CommentQualityError, comment_language as select_language, render_finding
 
 
-SCHEMA = json.loads((Path(__file__).resolve().parents[1] / "contracts/publication-plan-v1.schema.json").read_text())
+SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "contracts/publication-plan-v1.schema.json").read_text())
 VALIDATOR = Draft202012Validator(SCHEMA)
-CONTEXT_VALIDATOR = Draft202012Validator(json.loads((Path(__file__).resolve().parents[1] / "contracts/gitlab-review-context-v1.schema.json").read_text()))
+CONTEXT_VALIDATOR = Draft202012Validator(json.loads((Path(__file__).resolve().parents[2] / "contracts/gitlab-review-context-v1.schema.json").read_text()))
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 MARKER = "<!-- UER-PUB/v1:{} -->"
 

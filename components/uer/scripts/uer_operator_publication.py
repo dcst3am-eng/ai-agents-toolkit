@@ -16,7 +16,9 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+COMPONENT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(COMPONENT))
+sys.path.insert(0, str(COMPONENT / "src"))
 
 from uer_publication.operator_runner import run_authorized_publication, run_authorized_state_write  # noqa: E402
 from uer_publication.service import PublicationPlanner, validate_plan  # noqa: E402
