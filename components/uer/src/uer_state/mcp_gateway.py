@@ -208,7 +208,7 @@ class GitLabMcpGateway:
         }))
 
     def create_discussion_reply(self, project_id: int, mr_iid: int, discussion_id: str,
-                                body: str, expected_revision: dict) -> dict:
+                                body: str, expected_revision: dict, *, expected_discussion_sha256: str | None = None) -> dict:
         if self.write_call is None or "discussion_writer" not in self._context().allowed_operations or \
                 (project_id, mr_iid) != (self._context().project_id, self._context().mr_iid):
             raise UnknownWriteOutcome("discussion reply capability is unavailable")
@@ -217,10 +217,11 @@ class GitLabMcpGateway:
         return self._decode(self.write_call("create_mr_discussion_reply", {
             "projectId": str(project_id), "mrIid": mr_iid,
             "discussionId": discussion_id, "body": body, "expectedRevision": expected_revision, "confirm": True,
+            **({"expectedDiscussionSha256": expected_discussion_sha256} if expected_discussion_sha256 else {}),
         }))
 
     def resolve_discussion(self, project_id: int, mr_iid: int, discussion_id: str,
-                           expected_revision: dict) -> dict:
+                           expected_revision: dict, *, expected_discussion_sha256: str | None = None) -> dict:
         if self.write_call is None or "discussion_writer" not in self._context().allowed_operations or \
                 (project_id, mr_iid) != (self._context().project_id, self._context().mr_iid):
             raise UnknownWriteOutcome("discussion resolution capability is unavailable")
@@ -229,4 +230,5 @@ class GitLabMcpGateway:
         return self._decode(self.write_call("resolve_mr_discussion", {
             "projectId": str(project_id), "mrIid": mr_iid,
             "discussionId": discussion_id, "expectedRevision": expected_revision, "confirm": True,
+            **({"expectedDiscussionSha256": expected_discussion_sha256} if expected_discussion_sha256 else {}),
         }))

@@ -43,9 +43,10 @@ class Gateway(test_publication.Gateway):
 
     def approve_mr(self, project_id, mr_iid, expected_revision):
         self.approvals += 1
+        self.quality["approved_by"] = [83]
         return {"approved_by_user_id": 83, "head_sha": expected_revision["head_sha"]}
 
-    def create_discussion_reply(self, project_id, mr_iid, discussion_id, body, expected_revision):
+    def create_discussion_reply(self, project_id, mr_iid, discussion_id, body, expected_revision, **kwargs):
         self.replies += 1
         discussion = next(d for d in self.discussions if d["id"] == discussion_id)
         note = {"id": 900 + self.replies, "body": body, "author": {"id": 83},
@@ -53,7 +54,7 @@ class Gateway(test_publication.Gateway):
         discussion["notes"].append(note)
         return copy.deepcopy(note)
 
-    def resolve_discussion(self, project_id, mr_iid, discussion_id, expected_revision):
+    def resolve_discussion(self, project_id, mr_iid, discussion_id, expected_revision, **kwargs):
         self.resolutions += 1
         discussion = next(d for d in self.discussions if d["id"] == discussion_id)
         discussion["notes"][0]["resolved"] = True
@@ -175,6 +176,9 @@ class HybridTests(unittest.TestCase):
         return {"source": "gitlab-api", "project_id": 388, "mr_iid": 6236,
                 "head_sha": git["head_sha"], "target_branch_head_sha": git["target_branch_head_sha"],
                 "diff_version_id": git["diff_version_id"], "target_branch": self.fixture.source["target_branch"],
+                "actor_id": 83, "state": "opened", "approval_ready": True,
+                "constraints_verified": True, "reauthentication_required": False, "approved_by": [],
+                "pipeline": {"sha": git["head_sha"], "status": "success"},
                 "draft": False, "mandatory_rules_evaluated": True, "review_coverage_complete": True,
                 "human_decisions_complete": True, "can_approve": True, "approval_rules_allow": True,
                 "project_restrictions_allow": True, "unresolved_blocking_discussions": [],
@@ -191,9 +195,9 @@ class HybridTests(unittest.TestCase):
         clean["iteration"] = 2; clean["parent_snapshot_id"] = self.fixture.state.snapshot_id
         clean["snapshot_id"] = "snapshot-clean"; clean["review_id"] = "review-clean"
         self.fixture.repo.save_snapshot(clean)
-        for key, value in (("required_ci", []), ("required_ci", [{"name": "tests", "status": "failed"}]),
-                           ("draft", True), ("human_decisions_complete", False),
-                           ("unresolved_blocking_discussions", ["d-1"])):
+        for key, value in (("pipeline", None), ("pipeline", {"sha": "c" * 40, "status": "failed"}),
+                           ("draft", True), ("constraints_verified", False),
+                           ("can_approve", False)):
             self.gateway.quality = self._quality(); self.gateway.quality[key] = value
             with self.subTest(key=key, value=value), self.assertRaises(PolicyDenied):
                 self.executor().approve_mr(388, 6236)

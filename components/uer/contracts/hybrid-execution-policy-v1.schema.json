@@ -6,6 +6,11 @@
   "required": ["schema_version", "policy_id", "project_id", "mr_iids", "target_branches", "actions", "mr_restrictions", "excluded_approval_mrs", "expires_at"],
   "properties": {
     "schema_version": {"const": 1},
+    "approval_gates": {
+      "type": "object", "additionalProperties": false,
+      "required": ["allow_draft", "require_pipeline"],
+      "properties": {"allow_draft": {"type": "boolean"}, "require_pipeline": {"type": "boolean"}}
+    },
     "comment_language": {"enum": ["ru", "en"]},
     "policy_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},
     "project_id": {"type": "integer", "minimum": 1},

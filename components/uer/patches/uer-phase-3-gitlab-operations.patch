@@ -1,0 +1,815 @@
+diff --git a/docs/tools.md b/docs/tools.md
+--- a/docs/tools.md
++++ b/docs/tools.md
+@@ -488,3 +488,13 @@
+ reply и resolve. Наличие capability само по себе не даёт workflow разрешения.
+ Сериализация защищает параллельные вызовы в одном MCP-процессе; между разными
+ процессами оператор должен запускать один контролируемый workflow для discussion.
++
++## UER: controlled Approval и discussion freshness
++
++`get_mr_approval_context` читает фактические actor/membership, ревизии, MR approval state, settings/rules и готовность diff. Не утверждает, что выполнены независимое ревью, Evidence Validation или CI. При недоступных settings/rules (в том числе CE `404`) возвращает `constraints_verified=false`; это не разрешение на запись.
++
++`approve_mr_revision_checked` доступен только с `MCP_CAPABILITY_PROFILE=mr_approver` и `GITLAB_APPROVAL_WRITE_ENABLED=true`. Вход: numeric `projectId`, positive `mrIid`, `confirm=true`, полный `expectedRevision` (`base_sha`, `start_sha`, `head_sha`, `target_branch_head_sha`, `diff_version_id`). Перед POST проверяет actual actor, effective approval permissions, author/committer restrictions, reauthentication, collected diff с `patch_id_sha`, отсутствие незавершённой синхронизации и актуальные revisions. POST `/approve` передаёт `sha`, без transport retries. После записи повторно читает approvals и revision; успех требует actual approving user на том же HEAD. Повтор распознаёт уже применённое действие. Legacy `approve_mr` не используется как fallback. Подписанную policy и технические gate проверяет parent Toolkit; низкоуровневый tool не заменяет их.
++
++Для `create_mr_discussion_reply` и `resolve_mr_discussion` добавлен необязательный `expectedDiscussionSha256`: SHA-256 UTF-8 JSON-массива `[id, author.id, body, updated_at или null, system===true]` по всем notes в порядке API. Toolkit передаёт digest оценённых notes. MCP сверяет его и повторно читает discussion после revision/identity read перед записью. GitLab не предоставляет атомарный conditional PUT по digest, поэтому короткое внешнее окно гонки остаётся; изменение HEAD при Approval дополнительно защищено серверным параметром `sha`.
++
++Новый write profile не активирован глобально. Reviewer остаётся read-only, Merge capability не добавлена. Контрольный live write E2E требует отдельного разрешённого policy scope и подтверждения объекта; диагностика `388!6266` выполнялась только в preflight и закончилась ожидаемым DENY.
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -93,3 +93,9 @@
+
+ [Unreleased]: https://gitlab.com/compare/v1.0.0...HEAD
+ [1.0.0]: https://gitlab.com/releases/tag/v1.0.0
++
++## Unreleased — UER GitLab Operations
++
++- Добавлены read-only `get_mr_approval_context` и opt-in `mr_approver` profile с `approve_mr_revision_checked`: SHA binding, synchronization/actor/rules checks, read-after-write и идемпотентность.
++- Discussion writes дополнены digest-binding и повторным чтением notes непосредственно перед записью.
++- CE API gaps обрабатываются fail-closed; legacy Approve не является fallback. Live write E2E новой реализации не выполнялся.
+diff --git a/src/server.ts b/src/server.ts
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -1,3 +1,9 @@
++import {
++  getMrApprovalContext,
++  getMrApprovalContextSchema,
++  approveMrRevisionChecked,
++  approveMrRevisionCheckedSchema,
++} from './tools/controlled_approval.js';
+ import http from 'node:http';
+ import fs from 'node:fs';
+ import { randomUUID } from 'node:crypto';
+@@ -56,9 +62,14 @@
+ const IS_STDIO = process.argv.includes('--stdio');
+ const capabilityProfile = process.env.MCP_CAPABILITY_PROFILE ?? 'reviewer';
+ if (
+-  !['legacy', 'reviewer', 'state_writer', 'review_publisher', 'discussion_writer'].includes(
+-    capabilityProfile,
+-  )
++  ![
++    'legacy',
++    'reviewer',
++    'state_writer',
++    'review_publisher',
++    'discussion_writer',
++    'mr_approver',
++  ].includes(capabilityProfile)
+ ) {
+   throw new Error('Unknown MCP_CAPABILITY_PROFILE');
+ }
+@@ -115,6 +126,20 @@
+  * Adding a new tool only requires a single entry here — no other files change.
+  */
+ function registerTools(mcpServer: McpServer, gitlabClient: GitLabClient) {
++  mcpServer.tool(
++    'get_mr_approval_context',
++    'Read actual approval identity, rules, settings and revision',
++    getMrApprovalContextSchema.shape,
++    (args) => getMrApprovalContext(gitlabClient, args),
++  );
++  if (capabilityProfile === 'mr_approver' && process.env.GITLAB_APPROVAL_WRITE_ENABLED === 'true') {
++    mcpServer.tool(
++      'approve_mr_revision_checked',
++      'Approve reviewed SHA with GitLab readback',
++      approveMrRevisionCheckedSchema.shape,
++      (args) => approveMrRevisionChecked(gitlabClient, args),
++    );
++  }
+   mcpServer.tool('list_open_mrs', 'List open merge requests', listOpenMrsSchema.shape, (args) =>
+     listOpenMrs(gitlabClient, args),
+   );
+diff --git a/src/tools/controlled_approval.ts b/src/tools/controlled_approval.ts
+new file mode 100644
+--- /dev/null
++++ b/src/tools/controlled_approval.ts
+@@ -0,0 +1,258 @@
++import { z } from 'zod';
++import { type GitLabClient } from '../gitlab/client.js';
++import { type McpToolResult } from '../utils/errors.js';
++import { getGitLabWriteContext } from './controlled_discussions.js';
++import { discussionWriteSchema, writeError, writeResult } from '../utils/discussion_write.js';
++
++export const getMrApprovalContextSchema = discussionWriteSchema.pick({
++  projectId: true,
++  mrIid: true,
++});
++export const approveMrRevisionCheckedSchema = discussionWriteSchema.omit({
++  discussionId: true,
++});
++type MrInput = z.infer<typeof getMrApprovalContextSchema>;
++const userId = z.number().int().positive();
++const approvalsSchema = z.object({
++  user_can_approve: z.boolean(),
++  user_has_approved: z.boolean(),
++  approved_by: z.array(z.object({ user: z.object({ id: userId }) })),
++});
++const setting = z.object({ value: z.boolean() });
++const settingsSchema = z.object({
++  allow_author_approval: setting,
++  allow_committer_approval: setting,
++  require_reauthentication_to_approve: setting,
++});
++const rulesSchema = z.object({
++  rules: z.array(
++    z.object({
++      id: userId,
++      approved: z.boolean(),
++      approvals_required: z.number().int().nonnegative(),
++      eligible_approvers: z.array(z.object({ id: userId })),
++      contains_hidden_groups: z.boolean(),
++    }),
++  ),
++});
++const mrSchema = z.object({
++  project_id: userId,
++  iid: userId,
++  state: z.string(),
++  target_branch: z.string(),
++  sha: z.string(),
++  draft: z.boolean(),
++  author: z.object({ id: userId }),
++  detailed_merge_status: z.string(),
++  diff_refs: z.object({ head_sha: z.string() }),
++  head_pipeline: z.object({ id: userId, sha: z.string(), status: z.string() }).nullable(),
++});
++const contextSchema = z.object({
++  project_id: userId,
++  mr_iid: userId,
++  user: z.object({ id: userId, state: z.string(), locked: z.boolean() }),
++  membership: z.object({
++    user_id: userId,
++    access_level: z.number().int(),
++    state: z.string(),
++  }),
++  revision: discussionWriteSchema.shape.expectedRevision,
++});
++const apiPath = (input: MrInput) => `projects/${input.projectId}/merge_requests/${input.mrIid}`;
++
++export async function getMrApprovalContext(
++  client: GitLabClient,
++  input: MrInput,
++): Promise<McpToolResult> {
++  if (!getMrApprovalContextSchema.safeParse(input).success)
++    return writeError('INVALID_INPUT', 'Numeric MR identity required');
++  const observed = await getGitLabWriteContext(client, input);
++  if (observed.isError) return observed;
++  const identity = contextSchema.safeParse(JSON.parse(observed.content[0]?.text ?? '{}'));
++  if (!identity.success)
++    return writeError('APPROVAL_UNAVAILABLE', 'Current approval identity is incomplete');
++  const ctx = identity.data;
++  if (
++    ctx.project_id !== Number(input.projectId) ||
++    ctx.mr_iid !== input.mrIid ||
++    ctx.membership.user_id !== ctx.user.id
++  )
++    return writeError('APPROVAL_UNAVAILABLE', 'Foreign approval identity');
++  const path = apiPath(input);
++  const mrResult = await client.request<unknown>(path);
++  const approvals = await client.request<unknown>(`${path}/approvals`);
++  if (!mrResult.ok || !approvals.ok)
++    return writeError('APPROVAL_UNAVAILABLE', 'MR or approval state API unavailable');
++  const mr = mrSchema.safeParse(mrResult.value);
++  const state = approvalsSchema.safeParse(approvals.value);
++  if (
++    !mr.success ||
++    !state.success ||
++    mr.data.project_id !== ctx.project_id ||
++    mr.data.iid !== ctx.mr_iid ||
++    mr.data.sha !== ctx.revision.head_sha
++  )
++    return writeError('APPROVAL_UNAVAILABLE', 'MR approval state is incomplete or changed');
++  // These endpoints may be absent in CE or unavailable to the token. Neither is an implicit permission.
++  const settingsResult = await client.request<unknown>(
++    `projects/${input.projectId}/merge_request_approval_setting`,
++    {},
++    0,
++  );
++  const rulesResult = await client.request<unknown>(`${path}/approval_state`, {}, 0);
++  const settings = settingsSchema.safeParse(settingsResult.ok ? settingsResult.value : null);
++  const rules = rulesSchema.safeParse(rulesResult.ok ? rulesResult.value : null);
++  const diffResult = await client.request<unknown>(
++    `${path}/versions/${ctx.revision.diff_version_id}`,
++  );
++  const diff = z
++    .object({
++      id: userId,
++      head_commit_sha: z.string(),
++      patch_id_sha: z.string().regex(/^[0-9a-f]{40}$/),
++    })
++    .safeParse(diffResult.ok ? diffResult.value : null);
++  const approvedBy = state.data.approved_by.map((entry) => entry.user.id);
++  const consistent =
++    state.data.user_has_approved === approvedBy.includes(ctx.user.id) &&
++    new Set(approvedBy).size === approvedBy.length;
++  const constraintsVerified = settings.success && rules.success && consistent;
++  const authorAllowed =
++    settings.success &&
++    (settings.data.allow_author_approval.value || mr.data.author.id !== ctx.user.id);
++  // The effective server permission accounts for committer restrictions; never infer identity from commit emails.
++  const rulesAllow =
++    rules.success &&
++    rules.data.rules.every((rule) => rule.approved || !rule.contains_hidden_groups) &&
++    (rules.data.rules.every((rule) => rule.approved) ||
++      rules.data.rules.some((rule) =>
++        rule.eligible_approvers.some((user) => user.id === ctx.user.id),
++      ));
++  const finalObserved = await getGitLabWriteContext(client, input);
++  if (finalObserved.isError) return finalObserved;
++  const finalIdentity = contextSchema.safeParse(JSON.parse(finalObserved.content[0]?.text ?? '{}'));
++  if (!finalIdentity.success || JSON.stringify(finalIdentity.data) !== JSON.stringify(ctx))
++    return writeError('STALE_REVIEW', 'MR revision or actor changed while evaluating approval');
++  const canApprove =
++    ctx.user.state === 'active' &&
++    !ctx.user.locked &&
++    ctx.membership.state === 'active' &&
++    ctx.membership.access_level >= 30 &&
++    authorAllowed &&
++    rulesAllow &&
++    (state.data.user_can_approve || approvedBy.includes(ctx.user.id));
++  const ready =
++    mr.data.sha === mr.data.diff_refs.head_sha &&
++    diff.success &&
++    diff.data.id === ctx.revision.diff_version_id &&
++    diff.data.head_commit_sha === ctx.revision.head_sha &&
++    !['checking', 'approvals_syncing', 'unchecked', 'preparing'].includes(
++      mr.data.detailed_merge_status,
++    );
++  return writeResult({
++    source: 'gitlab-api',
++    checked_at: new Date().toISOString(),
++    project_id: ctx.project_id,
++    mr_iid: ctx.mr_iid,
++    actor_id: ctx.user.id,
++    ...ctx.revision,
++    target_branch: mr.data.target_branch,
++    state: mr.data.state,
++    draft: mr.data.draft,
++    approval_ready: ready,
++    constraints_verified: constraintsVerified,
++    reauthentication_required: settings.success
++      ? settings.data.require_reauthentication_to_approve.value
++      : null,
++    can_approve: canApprove,
++    approved_by: approvedBy,
++    pipeline: mr.data.head_pipeline,
++    // No review/coverage/CI assertions are synthesized from GitLab metadata.
++    constraints_reason: constraintsVerified
++      ? null
++      : 'Approval settings/rules unavailable or incomplete',
++  });
++}
++
++const pending = new Map<string, Promise<unknown>>();
++export async function approveMrRevisionChecked(
++  client: GitLabClient,
++  input: z.infer<typeof approveMrRevisionCheckedSchema>,
++): Promise<McpToolResult> {
++  if (
++    process.env.MCP_CAPABILITY_PROFILE !== 'mr_approver' ||
++    process.env.GITLAB_APPROVAL_WRITE_ENABLED !== 'true'
++  )
++    return writeError('WRITE_CAPABILITY_REQUIRED', 'Controlled approver capability unavailable');
++  if (input.confirm !== true)
++    return writeError('CONFIRMATION_REQUIRED', 'Explicit confirmation required');
++  if (!approveMrRevisionCheckedSchema.safeParse(input).success)
++    return writeError('INVALID_INPUT', 'Complete expected revision required');
++  const key = apiPath(input);
++  const previous = pending.get(key) ?? Promise.resolve();
++  const run = previous
++    .catch(() => undefined)
++    .then(async () => {
++      const before = await getMrApprovalContext(client, input);
++      if (before.isError) return before;
++      const value = JSON.parse(before.content[0]?.text ?? '{}') as Record<string, unknown>;
++      if (Object.entries(input.expectedRevision).some(([k, v]) => value[k] !== v))
++        return writeError('STALE_REVIEW', 'MR revision changed before approval');
++      if (
++        value.state !== 'opened' ||
++        value.approval_ready !== true ||
++        value.constraints_verified !== true ||
++        value.can_approve !== true ||
++        value.reauthentication_required !== false
++      )
++        return writeError(
++          'APPROVAL_BLOCKED',
++          'GitLab approval restrictions or synchronization prevent controlled approval',
++        );
++      const actor = value.actor_id as number;
++      if ((value.approved_by as number[]).includes(actor))
++        return writeResult({
++          already_applied: true,
++          approved_by_user_id: actor,
++          head_sha: value.head_sha,
++          verified: true,
++        });
++      // GitLab atomically compares SHA; never retry a mutating request at transport level.
++      await client.request<unknown>(
++        `${key}/approve`,
++        {
++          method: 'POST',
++          body: JSON.stringify({ sha: input.expectedRevision.head_sha }),
++        },
++        0,
++      );
++      const after = await getMrApprovalContext(client, input);
++      if (after.isError)
++        return writeError(
++          'UNKNOWN_POST_OUTCOME',
++          'Approval reread unavailable; reconcile before retry',
++        );
++      const fresh = JSON.parse(after.content[0]?.text ?? '{}') as Record<string, unknown>;
++      if (
++        Object.entries(input.expectedRevision).some(([k, v]) => fresh[k] !== v) ||
++        fresh.actor_id !== actor ||
++        fresh.approval_ready !== true ||
++        !(fresh.approved_by as number[]).includes(actor)
++      )
++        return writeError(
++          'UNKNOWN_POST_OUTCOME',
++          'Actual approval not verified at reviewed revision',
++        );
++      return writeResult({
++        approved_by_user_id: actor,
++        head_sha: fresh.head_sha,
++        verified: true,
++      });
++    });
++  pending.set(key, run);
++  try {
++    return await run;
++  } finally {
++    if (pending.get(key) === run) pending.delete(key);
++  }
++}
+diff --git a/src/tools/__tests__/controlled_approval.test.ts b/src/tools/__tests__/controlled_approval.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/tools/__tests__/controlled_approval.test.ts
+@@ -0,0 +1,195 @@
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import { GitLabClient } from '../../gitlab/client.js';
++import { success, failure, createError } from '../../utils/errors.js';
++import { getMrApprovalContext, approveMrRevisionChecked } from '../controlled_approval.js';
++vi.mock('../../gitlab/client.js');
++const sha = (s: string) => s.repeat(40);
++const expectedRevision = {
++  base_sha: sha('a'),
++  start_sha: sha('b'),
++  head_sha: sha('c'),
++  target_branch_head_sha: sha('d'),
++  diff_version_id: 10,
++};
++const input = { projectId: '388', mrIid: 7, confirm: true, expectedRevision };
++function fixture() {
++  const client = new GitLabClient();
++  const f = {
++    approved: false,
++    postApplied: true,
++    postError: false,
++    head: sha('c'),
++    versionReady: true,
++    canApprove: true,
++    reauth: false,
++    allowAuthor: true,
++    author: 83,
++    enterprise: true,
++    settingsMissing: false,
++    member: 40,
++    posts: [] as string[],
++  };
++  vi.mocked(client.fetchAll).mockResolvedValue(
++    success([
++      {
++        id: 10,
++        base_commit_sha: sha('a'),
++        start_commit_sha: sha('b'),
++        head_commit_sha: sha('c'),
++        state: 'collected',
++      },
++    ]),
++  );
++  vi.mocked(client.request).mockImplementation(async (path, options) => {
++    if (path === 'user') return success({ id: 83, state: 'active', locked: false });
++    if (path === 'version') return success({ version: '18.11.12', enterprise: f.enterprise });
++    if (path.endsWith('/members/all/83'))
++      return success({ id: 83, state: 'active', access_level: f.member });
++    if (path.endsWith('/repository/branches/master')) return success({ commit: { id: sha('d') } });
++    if (path.endsWith('/merge_requests/7'))
++      return success({
++        project_id: 388,
++        iid: 7,
++        target_branch: 'master',
++        sha: f.head,
++        state: 'opened',
++        draft: true,
++        author: { id: f.author },
++        detailed_merge_status: f.versionReady ? 'draft_status' : 'approvals_syncing',
++        diff_refs: { head_sha: f.head },
++        head_pipeline: null,
++      });
++    if (path.endsWith('/merge_request_approval_setting'))
++      return f.settingsMissing
++        ? failure(createError('GITLAB_API_ERROR', '404'))
++        : success({
++            allow_author_approval: { value: f.allowAuthor },
++            allow_committer_approval: { value: true },
++            require_reauthentication_to_approve: { value: f.reauth },
++          });
++    if (path.endsWith('/versions/10'))
++      return success({
++        id: 10,
++        head_commit_sha: sha('c'),
++        patch_id_sha: sha('a'),
++      });
++    if (path.endsWith('/approval_state')) return success({ rules: [] });
++    if (path.endsWith('/approvals'))
++      return success({
++        user_can_approve: f.canApprove,
++        user_has_approved: f.approved,
++        approved_by: f.approved ? [{ user: { id: 83 } }] : [],
++      });
++    if (path.endsWith('/approve') && options?.method === 'POST') {
++      f.posts.push(String(options.body));
++      f.approved = f.postApplied;
++      return f.postError
++        ? failure(createError('GITLAB_NETWORK_ERROR', 'lost'))
++        : success({ approved_by: [{ user: { id: 83 } }] });
++    }
++    throw new Error('Unexpected ' + path);
++  });
++  return { client, f };
++}
++afterEach(() => vi.unstubAllEnvs());
++describe('controlled approval', () => {
++  it('reads actual GitLab facts without claiming reviewer coverage', async () => {
++    const { client } = fixture();
++    const r = await getMrApprovalContext(client, input);
++    expect(r.isError).toBeUndefined();
++    expect(JSON.parse(r.content[0]!.text)).toMatchObject({
++      actor_id: 83,
++      head_sha: sha('c'),
++      can_approve: true,
++      approval_ready: true,
++      constraints_verified: true,
++      approved_by: [],
++      draft: true,
++      pipeline: null,
++    });
++    expect(r.content[0]!.text).not.toContain('review_coverage_complete');
++  });
++  it('POSTs sha with zero retry, verifies actual state and repeats without POST', async () => {
++    vi.stubEnv('MCP_CAPABILITY_PROFILE', 'mr_approver');
++    vi.stubEnv('GITLAB_APPROVAL_WRITE_ENABLED', 'true');
++    const { client, f } = fixture();
++    expect((await approveMrRevisionChecked(client, input)).isError).toBeUndefined();
++    expect(f.approved).toBe(true);
++    expect(f.posts.map((s) => JSON.parse(s))).toEqual([{ sha: sha('c') }]);
++    const post = vi
++      .mocked(client.request)
++      .mock.calls.find(([p, o]) => p.endsWith('/approve') && o?.method === 'POST');
++    expect(post?.[2]).toBe(0);
++    const repeat = await approveMrRevisionChecked(client, input);
++    expect(JSON.parse(repeat.content[0]!.text).already_applied).toBe(true);
++    expect(f.posts).toHaveLength(1);
++  });
++  it('denies absent capability, confirmation and stale SHA', async () => {
++    const { client, f } = fixture();
++    expect((await approveMrRevisionChecked(client, input)).isError).toBe(true);
++    vi.stubEnv('MCP_CAPABILITY_PROFILE', 'mr_approver');
++    vi.stubEnv('GITLAB_APPROVAL_WRITE_ENABLED', 'true');
++    expect((await approveMrRevisionChecked(client, { ...input, confirm: false })).isError).toBe(
++      true,
++    );
++    f.head = sha('e');
++    expect((await approveMrRevisionChecked(client, input)).isError).toBe(true);
++    expect(f.posts).toEqual([]);
++  });
++  it.each(['sync', 'role', 'self', 'reauth', 'settings', 'canApprove'] as const)(
++    'denies %s before POST',
++    async (mode) => {
++      vi.stubEnv('MCP_CAPABILITY_PROFILE', 'mr_approver');
++      vi.stubEnv('GITLAB_APPROVAL_WRITE_ENABLED', 'true');
++      const { client, f } = fixture();
++      if (mode === 'sync') f.versionReady = false;
++      if (mode === 'role') f.member = 10;
++      if (mode === 'self') f.allowAuthor = false;
++      if (mode === 'reauth') f.reauth = true;
++      if (mode === 'settings') f.settingsMissing = true;
++      if (mode === 'canApprove') f.canApprove = false;
++      expect((await approveMrRevisionChecked(client, input)).isError).toBe(true);
++      expect(f.posts).toEqual([]);
++    },
++  );
++  it('never infers CE permission from missing approval settings', async () => {
++    const { client, f } = fixture();
++    f.enterprise = false;
++    f.settingsMissing = true;
++    const r = await getMrApprovalContext(client, input);
++    expect(r.isError).toBeUndefined();
++    expect(JSON.parse(r.content[0]!.text).constraints_verified).toBe(false);
++  });
++  it('recognizes committed approval after lost POST response', async () => {
++    vi.stubEnv('MCP_CAPABILITY_PROFILE', 'mr_approver');
++    vi.stubEnv('GITLAB_APPROVAL_WRITE_ENABLED', 'true');
++    const { client, f } = fixture();
++    f.postError = true;
++    expect((await approveMrRevisionChecked(client, input)).isError).toBeUndefined();
++    expect(f.approved).toBe(true);
++  });
++  it('does not claim success if POST did not apply', async () => {
++    vi.stubEnv('MCP_CAPABILITY_PROFILE', 'mr_approver');
++    vi.stubEnv('GITLAB_APPROVAL_WRITE_ENABLED', 'true');
++    const { client, f } = fixture();
++    f.postApplied = false;
++    expect((await approveMrRevisionChecked(client, input)).isError).toBe(true);
++    expect(f.approved).toBe(false);
++  });
++});
++
++describe('approval races', () => {
++  it('denies changed HEAD while reading approval settings', async () => {
++    vi.stubEnv('MCP_CAPABILITY_PROFILE', 'mr_approver');
++    vi.stubEnv('GITLAB_APPROVAL_WRITE_ENABLED', 'true');
++    const { client, f } = fixture();
++    const normal = vi.mocked(client.request).getMockImplementation()!;
++    vi.mocked(client.request).mockImplementation(async (...args) => {
++      const result = await normal(...args);
++      if (args[0].endsWith('/merge_request_approval_setting')) f.head = sha('e');
++      return result;
++    });
++    expect((await approveMrRevisionChecked(client, input)).isError).toBe(true);
++    expect(f.posts).toEqual([]);
++  });
++});
+diff --git a/src/tools/__tests__/discussion_lifecycle.test.ts b/src/tools/__tests__/discussion_lifecycle.test.ts
+--- a/src/tools/__tests__/discussion_lifecycle.test.ts
++++ b/src/tools/__tests__/discussion_lifecycle.test.ts
+@@ -34,7 +34,13 @@
+ ) {
+   const client = new GitLabClient();
+   const notes = [
+-    { id: 100, body: 'Original finding', author: { id: 83 }, resolvable: true, resolved: false },
++    {
++      id: 100,
++      body: 'Original finding',
++      author: { id: 83 },
++      resolvable: true,
++      resolved: false,
++    },
+   ];
+   let posts = 0,
+     puts = 0,
+@@ -91,7 +97,9 @@
+         sha: options.changedHead ? 'e'.repeat(40) : head,
+       });
+     if (path.includes('/repository/branches/'))
+-      return success({ commit: { id: expectedRevision.target_branch_head_sha } });
++      return success({
++        commit: { id: expectedRevision.target_branch_head_sha },
++      });
+     if (path.endsWith('/discussions/existing')) {
+       reads++;
+       if (options.failReadback && posts)
+@@ -149,7 +157,10 @@
+     const f = fixture({ lostPost: true });
+     const result = await createMrDiscussionReply(f.client, { ...input, body });
+     expect(result.isError).toBeUndefined();
+-    expect(JSON.parse(result.content[0]!.text)).toMatchObject({ id: 101, verified: true });
++    expect(JSON.parse(result.content[0]!.text)).toMatchObject({
++      id: 101,
++      verified: true,
++    });
+     await createMrDiscussionReply(f.client, { ...input, body });
+     expect(f.counts().posts).toBe(1);
+   });
+@@ -191,3 +202,34 @@
+     expect(f.counts()).toMatchObject({ posts: 0, puts: 0 });
+   });
+ });
++
++describe('discussion write freshness', () => {
++  it('rejects unexpected discussion digest before resolution', async () => {
++    const f = fixture();
++    const result = await resolveMrDiscussion(f.client, {
++      ...input,
++      expectedDiscussionSha256: 'f'.repeat(64),
++    });
++    expect(result.isError).toBe(true);
++    expect(f.counts().puts).toBe(0);
++  });
++  it('rejects a reply arriving during the MR revision read', async () => {
++    const f = fixture();
++    const normal = vi.mocked(f.client.request).getMockImplementation()!;
++    vi.mocked(f.client.request).mockImplementation(async (...args) => {
++      const result = await normal(...args);
++      if (args[0] === 'user')
++        f.notes.push({
++          id: 999,
++          body: 'new evidence',
++          author: { id: 83 },
++          resolvable: true,
++          resolved: false,
++        });
++      return result;
++    });
++    const result = await resolveMrDiscussion(f.client, input);
++    expect(result.isError).toBe(true);
++    expect(f.counts().puts).toBe(0);
++  });
++});
+diff --git a/src/tools/__tests__/discussion_profiles.integration.test.ts b/src/tools/__tests__/discussion_profiles.integration.test.ts
+--- a/src/tools/__tests__/discussion_profiles.integration.test.ts
++++ b/src/tools/__tests__/discussion_profiles.integration.test.ts
+@@ -35,7 +35,10 @@
+         expect(names).not.toContain('create_mr_inline_discussion');
+       }
+       if (!expected.length) {
+-        const result = await client.callTool({ name: 'create_mr_discussion_reply', arguments: {} });
++        const result = await client.callTool({
++          name: 'create_mr_discussion_reply',
++          arguments: {},
++        });
+         expect(result.isError).toBe(true);
+       }
+     } finally {
+@@ -43,3 +46,35 @@
+     }
+   });
+ });
++
++describe('controlled approval capability exposure', () => {
++  it.each([
++    ['reviewer', 'true', false],
++    ['mr_approver', 'false', false],
++    ['mr_approver', 'true', true],
++  ] as const)('%s approval opt-in %s', async (profile, enabled, expected) => {
++    const client = new Client({ name: 'approval-profile-check', version: '1' });
++    const transport = new StdioClientTransport({
++      command: process.execPath,
++      args: ['--import', 'tsx', 'src/server.ts', '--stdio'],
++      stderr: 'pipe',
++      env: {
++        MCP_CAPABILITY_PROFILE: profile,
++        GITLAB_APPROVAL_WRITE_ENABLED: enabled,
++        MCP_AUTH_TOKEN: 'offline-profile-test',
++        LOG_LEVEL: 'fatal',
++      },
++    });
++    try {
++      await client.connect(transport);
++      const names = (await client.listTools()).tools.map((t) => t.name);
++      expect(names.includes('approve_mr_revision_checked')).toBe(expected);
++      expect(names).toContain('get_mr_approval_context');
++      expect(names).not.toContain('approve_mr');
++      expect(names).not.toContain('resolve_mr_discussion');
++      expect(names).not.toContain('create_mr_internal_note');
++    } finally {
++      await client.close();
++    }
++  });
++});
+diff --git a/src/utils/discussion_write.ts b/src/utils/discussion_write.ts
+--- a/src/utils/discussion_write.ts
++++ b/src/utils/discussion_write.ts
+@@ -1,3 +1,4 @@
++import { createHash } from 'node:crypto';
+ import { z } from 'zod';
+ import { type GitLabClient } from '../gitlab/client.js';
+ import { getGitLabWriteContext } from '../tools/controlled_discussions.js';
+@@ -23,6 +24,11 @@
+       diff_version_id: z.number().int().positive().describe('Reviewed diff version ID'),
+     })
+     .describe('Complete revision observed by the trusted workflow'),
++  expectedDiscussionSha256: z
++    .string()
++    .regex(/^[0-9a-f]{64}$/)
++    .optional()
++    .describe('Assessed discussion note digest'),
+   confirm: z.boolean().describe('Explicit permission to perform this operation'),
+ });
+ export type DiscussionWriteInput = z.infer<typeof discussionWriteSchema>;
+@@ -34,6 +40,8 @@
+         id: z.number().int().positive(),
+         body: z.string(),
+         author: z.object({ id: z.number().int().positive() }),
++        updated_at: z.string().optional(),
++        system: z.boolean().optional(),
+         resolvable: z.boolean(),
+         resolved: z.boolean().nullish(),
+       }),
+@@ -99,15 +107,23 @@
+   const value = JSON.parse(response.content[0]?.text ?? '{}') as {
+     project_id: number;
+     revision: Record<string, unknown>;
+-    user: { id: number };
++    user: { id: number; state: string; locked: boolean };
++    membership: { user_id: number; state: string; access_level: number };
+   };
+   if (
++    value.user.state !== 'active' ||
++    value.user.locked !== false ||
++    value.membership.user_id !== value.user.id ||
++    value.membership.state !== 'active' ||
++    value.membership.access_level < 30 ||
+     String(value.project_id) !== input.projectId ||
+     Object.entries(input.expectedRevision).some(
+       ([key, expected]) => value.revision[key] !== expected,
+     )
+   )
+-    return { error: writeError('STALE_REVIEW', 'MR revision changed before discussion write') };
++    return {
++      error: writeError('STALE_REVIEW', 'MR revision changed before discussion write'),
++    };
+   return { actorId: value.user.id };
+ }
+
+@@ -127,3 +143,35 @@
+     if (pending.get(key) === current) pending.delete(key);
+   }
+ }
++
++export function discussionDigest(discussion: z.infer<typeof discussionSchema>): string {
++  return createHash('sha256')
++    .update(
++      JSON.stringify(
++        discussion.notes.map((note) => [
++          note.id,
++          note.author.id,
++          note.body,
++          note.updated_at ?? null,
++          note.system === true,
++        ]),
++      ),
++    )
++    .digest('hex');
++}
++export async function checkDiscussionFreshness(
++  client: GitLabClient,
++  input: DiscussionWriteInput,
++  before: z.infer<typeof discussionSchema>,
++): Promise<McpToolResult | undefined> {
++  if (
++    input.expectedDiscussionSha256 !== undefined &&
++    discussionDigest(before) !== input.expectedDiscussionSha256
++  )
++    return writeError('STALE_DISCUSSION', 'Discussion differs from the assessed notes');
++  const fresh = await readDiscussion(client, input);
++  if (fresh.error) return fresh.error;
++  if (JSON.stringify(fresh.value) !== JSON.stringify(before))
++    return writeError('STALE_DISCUSSION', 'Discussion changed before write');
++  return undefined;
++}
+diff --git a/src/tools/create_mr_discussion_reply.ts b/src/tools/create_mr_discussion_reply.ts
+--- a/src/tools/create_mr_discussion_reply.ts
++++ b/src/tools/create_mr_discussion_reply.ts
+@@ -3,6 +3,7 @@
+ import { type McpToolResult } from '../utils/errors.js';
+ import {
+   checkDiscussionRevision,
++  checkDiscussionFreshness,
+   discussionPath,
+   discussionWriteAllowed,
+   discussionWriteSchema,
+@@ -31,6 +32,8 @@
+     if (before.error) return before.error;
+     const context = await checkDiscussionRevision(client, input);
+     if (context.error) return context.error;
++    const changed = await checkDiscussionFreshness(client, input, before.value);
++    if (changed) return changed;
+     const marker = input.body.match(/<!-- UER-RES\/v1:[A-Za-z0-9._:-]+ -->/g);
+     if (marker && marker.length !== 1)
+       return writeError('INVALID_INPUT', 'Reply must have exactly one stable resolution marker');
+diff --git a/src/tools/resolve_mr_discussion.ts b/src/tools/resolve_mr_discussion.ts
+--- a/src/tools/resolve_mr_discussion.ts
++++ b/src/tools/resolve_mr_discussion.ts
+@@ -3,6 +3,7 @@
+ import { type McpToolResult } from '../utils/errors.js';
+ import {
+   checkDiscussionRevision,
++  checkDiscussionFreshness,
+   discussionPath,
+   discussionWriteAllowed,
+   discussionWriteSchema,
+@@ -24,6 +25,8 @@
+     if (before.error) return before.error;
+     const context = await checkDiscussionRevision(client, input);
+     if (context.error) return context.error;
++    const changed = await checkDiscussionFreshness(client, input, before.value);
++    if (changed) return changed;
+     const resolvable = before.value.notes.filter((note) => note.resolvable);
+     if (!resolvable.length)
+       return writeError('DISCUSSION_NOT_RESOLVABLE', 'Existing discussion is not resolvable');
+@@ -49,6 +52,10 @@
+         'UNKNOWN_PUT_OUTCOME',
+         'Resolution not verified; reread discussion before retrying',
+       );
+-    return writeResult({ id: input.discussionId, resolved: true, verified: true });
++    return writeResult({
++      id: input.discussionId,
++      resolved: true,
++      verified: true,
++    });
+   });
+ }

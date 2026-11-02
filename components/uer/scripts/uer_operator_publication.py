@@ -28,7 +28,7 @@ from uer_state.validation import canonical_bytes, validate_state  # noqa: E402
 
 WRITE_TOOLS = frozenset({"create_mr_inline_discussion", "create_mr_internal_note",
                          "post_review_comment", "create_mr_draft_comment", "approve_mr",
-                         "create_mr_discussion_reply", "resolve_mr_discussion"})
+                         "create_mr_discussion_reply", "resolve_mr_discussion", "approve_mr_revision_checked"})
 READ_TOOLS = frozenset({"get_gitlab_write_context", "get_mr_review_context",
                         "get_mr_diff_version_file", "get_mr_discussion",
                         "get_mr_notes_page", "get_mr_note"})
@@ -54,6 +54,11 @@ def write_private(path: Path, content: str) -> None:
         os.fsync(output.fileno())
 
 
+ALLOWED_READ_TOOLS = READ_TOOLS | frozenset({
+    "list_open_mrs", "get_mr_details", "get_mr_diff", "get_source_file", "get_mr_notes",
+    "get_mr_review_context_page", "search_mrs", "get_mrs_by_issue", "get_mr_approval_context"})
+
+
 class McpProcess:
     def __init__(self, command: list[str], expected_write: str | frozenset[str] | None) -> None:
         if not command or not all(isinstance(arg, str) and arg for arg in command):
@@ -72,7 +77,7 @@ class McpProcess:
             names = {tool["name"] for tool in listing["tools"]}
             expected = (expected_write if isinstance(expected_write, frozenset)
                         else ({expected_write} if expected_write else set()))
-            if not expected <= WRITE_TOOLS or not READ_TOOLS <= names or (names & WRITE_TOOLS) != expected:
+            if not expected <= WRITE_TOOLS or not READ_TOOLS <= names or (names & WRITE_TOOLS) != expected or not names <= ALLOWED_READ_TOOLS | expected:
                 raise ValueError("MCP capability profile does not match the isolated runner role")
         except Exception:
             self.close()

@@ -1,5 +1,8 @@
 # UER Hybrid GitLab Review Lifecycle Policy v1
 
+> Текущий Operations Layer, controlled approval candidate и диагностика 02.11.2026 описаны в [GitLab Operations v1](uer-gitlab-operations-v1.md). Ниже сохранены результаты пилота и ограничения версии 29.10.2026; утверждения об отсутствующих approval tools относятся к ней. Новый write E2E не выполнен.
+
+
 ## Live pilot result — 2026-10-29
 
 Final closure verification through the read-only GitLab MCP confirms the completed lifecycle on `388!6249`:
