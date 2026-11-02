@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GROUPS = {
     "toolkit": (ROOT / "tests", ()),
     "uer": (ROOT / "components/uer/tests", (ROOT / "components/uer/src", ROOT / "components/uer")),
-    "git-change-management": (ROOT / ".agents/skills/git-change-management/tests", ()),
+    "git-change-management": (ROOT / "components/git-change-management/tests", ()),
+    "redmine-task-management": (ROOT / "components/redmine-task-management/tests", ()),
 }
 
 

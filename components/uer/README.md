@@ -4,7 +4,7 @@
 
 ## Расположение
 
-`components/uer/` содержит Python-пакеты в `src/uer_*`, схемы в `contracts/`, команды оператора в `scripts/`, тесты в `tests/`, документацию в `docs/`, сценарии AI evaluation в `evals/` и исторические patches. Методология, resolver и роль остаются в канонических каталогах навыков и агентов.
+`components/uer/` содержит Python-пакеты в `src/uer_*`, схемы в `contracts/`, команды оператора в `scripts/`, тесты в `tests/`, документацию в `docs/`, сценарии AI evaluation в `evals/` и исторические patches. Методология и references остаются в каталоге навыка, роль — в каталоге агентов. Resolver, runtime launcher и их схема также принадлежат компоненту.
 
 Для прямого импорта пакетов используйте подготовленный Python runtime с `PYTHONPATH=/absolute/path/to/ai-agents-toolkit/components/uer/src`. Команды `components/uer/scripts/uer_*.py` сами подготавливают пути импорта и запускаются по абсолютному пути из любого рабочего каталога. Старые пути `scripts/uer_*.py` удалены; обновите отдельно сохранённые команды оператора. Перенос не изменяет private operator configuration или пользовательский home.
 
@@ -61,19 +61,19 @@ docker run --rm --mount type=bind,src="$PWD",dst=/workspace,readonly ai-agents-t
 
 ## Project Adapter v1
 
-Контракт и примеры находятся в [описании Adapter v1](../../.agents/skills/uer-review/references/adapter-v1.md), машинная схема — в `.agents/skills/uer-review/schema/adapter-v1.schema.json`. Адаптер остаётся в проверяемом проекте по пути `.review/adapter.yaml`. В этом репозитории нет адаптеров реальных проектов.
+Контракт и примеры находятся в [описании Adapter v1](../../.agents/skills/uer-review/references/adapter-v1.md), машинная схема — в `components/uer/contracts/adapter-v1.schema.json`. Адаптер остаётся в проверяемом проекте по пути `.review/adapter.yaml`. В этом репозитории нет адаптеров реальных проектов.
 
-Resolver находится внутри Skill, поэтому существующая ссылка installer открывает и launcher. Обычный запуск требует Git и заранее подготовленный изолированный Python 3.12 runtime. `components/uer/requirements.txt` закрепляет версии прямых и транзитивных зависимостей. Launcher сначала проверяет venv, его manifest и версии пакетов, затем запускает Resolver через Python этого venv. Системный `python3` для Resolver не выбирается, Docker в обычном запуске не требуется. При ошибке preflight возвращаются `policy_status=unavailable` и `pass_allowed=false`.
+Resolver находится в `components/uer/scripts/`. Skill определяет корень Toolkit через свой реальный путь, включая установленную ссылку, и от него находит launcher. Обычный запуск требует Git и заранее подготовленный изолированный Python 3.12 runtime. `components/uer/requirements.txt` закрепляет версии прямых и транзитивных зависимостей. Launcher сначала проверяет venv, его manifest и версии пакетов, затем запускает Resolver через Python этого venv. Системный `python3` для Resolver не выбирается, Docker в обычном запуске не требуется. При ошибке preflight возвращаются `policy_status=unavailable` и `pass_allowed=false`.
 
 Для отдельной явной подготовки runtime оператором, вне Git-репозитория:
 
 ```bash
-/absolute/path/to/python3.12 .agents/skills/uer-review/scripts/runtime.py prepare \
+/absolute/path/to/python3.12 components/uer/scripts/runtime.py prepare \
   --runtime-dir "$HOME/.local/share/uer-review/runtime-v1" \
   --python /absolute/path/to/python3.12
 ```
 
-Команда устанавливает пакеты **только** внутрь выбранного venv и выполняется отдельно от review. Она не перезаписывает несовместимый или пользовательский каталог. Во время review Skill использует `scripts/run-resolver.sh`; каталог можно переопределить через `UER_REVIEW_RUNTIME_DIR` или `--runtime-dir`. Ни Skill, ни launcher не вызывают pip.
+Команда устанавливает пакеты **только** внутрь выбранного venv и выполняется отдельно от review. Она не перезаписывает несовместимый или пользовательский каталог. Во время review Skill использует `components/uer/scripts/run-resolver.sh`; каталог можно переопределить через `UER_REVIEW_RUNTIME_DIR` или `--runtime-dir`. Ни Skill, ни launcher не вызывают pip.
 
 В MR Policy Snapshot берётся из SHA target branch, Code Snapshot — из SHA head branch; старое содержимое удалённых или перемещённых файлов относится к base SHA. Новый адаптер в MR проверяется отдельно и не применяется к самому себе. Reviewer следует запускать из нейтрального или доверенного каталога, чтобы Codex заранее не загрузил изменённый в MR `AGENTS.md` как инструкции сеанса.
 

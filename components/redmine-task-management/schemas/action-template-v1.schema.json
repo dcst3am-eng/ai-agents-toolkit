@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:redmine-task-management:action-template-v1",
+  "title": "Redmine action template v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "operation",
+    "phrases",
+    "scope",
+    "steps",
+    "stop_after"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "maxLength": 128
+    },
+    "operation": {
+      "enum": [
+        "transition",
+        "create_task",
+        "create_bug",
+        "workflow"
+      ]
+    },
+    "phrases": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "generic_process": {
+      "type": "boolean"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_ids"
+      ],
+      "properties": {
+        "project_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "project_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assigned_to": {
+          "const": "current_user"
+        },
+        "source_status": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "resolution",
+          "source",
+          "required"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "resolution": {
+            "enum": [
+              "issue",
+              "text",
+              "member",
+              "project",
+              "version",
+              "status",
+              "tracker",
+              "custom_field",
+              "hours",
+              "activity",
+              "date",
+              "file"
+            ]
+          },
+          "source": {
+            "enum": [
+              "user_required",
+              "user_or_verified_context",
+              "user_or_default"
+            ]
+          },
+          "required": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "preflight": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "check"
+        ],
+        "properties": {
+          "check": {
+            "enum": [
+              "tracker_available",
+              "parent_same_project_and_relevant",
+              "parent_same_project_if_supplied",
+              "assignee_project_member",
+              "tester_project_member",
+              "custom_field_available",
+              "error_type_if_available",
+              "fixed_version"
+            ]
+          },
+          "tracker": {
+            "type": "string",
+            "minLength": 1
+          },
+          "field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "field_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "if_missing": {
+            "enum": [
+              "ask_and_set"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default_display_name": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action",
+          "set",
+          "verify"
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "update_issue",
+              "create_issue",
+              "upload",
+              "log_time",
+              "edit_time"
+            ]
+          },
+          "issue": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "set": {
+            "type": "object",
+            "minProperties": 1
+          },
+          "include_collected_fields": {
+            "type": "boolean"
+          },
+          "verify": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "save_as": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
+        }
+      }
+    },
+    "stop_after": {
+      "enum": [
+        "handoff",
+        "creation",
+        "operation"
+      ]
+    }
+  }
+}

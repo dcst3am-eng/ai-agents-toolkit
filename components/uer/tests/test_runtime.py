@@ -10,8 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 SKILL = ROOT / ".agents/skills/uer-review"
-PREPARE = SKILL / "scripts/runtime.py"
-LAUNCHER = SKILL / "scripts/run-resolver.sh"
+PREPARE = ROOT / "components/uer/scripts/runtime.py"
+LAUNCHER = ROOT / "components/uer/scripts/run-resolver.sh"
 
 
 def run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -34,9 +34,10 @@ class RuntimeTests(unittest.TestCase):
         self.skill_link = self.root / "linked skill with spaces" / "uer-review"
         self.skill_link.parent.mkdir()
         self.skill_link.symlink_to(SKILL, target_is_directory=True)
+        self.component_scripts = self.skill_link.resolve().parents[2] / "components/uer/scripts"
 
     def launch(self, *args: str) -> dict:
-        result = run("bash", str(self.skill_link / "scripts/run-resolver.sh"), "--runtime-dir", str(self.runtime), *args)
+        result = run("bash", str(self.component_scripts / "run-resolver.sh"), "--runtime-dir", str(self.runtime), *args)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -102,7 +103,7 @@ class RuntimeTests(unittest.TestCase):
         base = git(repo, "rev-parse", "HEAD")
         source.write_text("value = 2\n", encoding="utf-8")
 
-        command = [sys.executable, str(self.skill_link / "scripts/runtime.py"), "prepare", "--runtime-dir", str(self.runtime), "--python", sys.executable]
+        command = [sys.executable, str(self.component_scripts / "runtime.py"), "prepare", "--runtime-dir", str(self.runtime), "--python", sys.executable]
         first = run(*command)
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual(json.loads(first.stdout)["status"], "prepared")
@@ -124,7 +125,7 @@ class RuntimeTests(unittest.TestCase):
         env = os.environ.copy()
         env["PIP_INDEX_URL"] = "http://127.0.0.1:9"
         review = run(
-            "bash", str(self.skill_link / "scripts/run-resolver.sh"), "--runtime-dir", str(self.runtime),
+            "bash", str(self.component_scripts / "run-resolver.sh"), "--runtime-dir", str(self.runtime),
             "resolve", "--repo", str(repo), "--base-ref", base, "--worktree", env=env,
         )
         self.assertEqual(review.returncode, 0, review.stderr)

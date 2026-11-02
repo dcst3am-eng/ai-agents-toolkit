@@ -5,7 +5,8 @@ import re
 import unittest
 
 
-SKILL = Path(__file__).resolve().parents[1]
+COMPONENT = Path(__file__).resolve().parents[1]
+SKILL = COMPONENT.parents[1] / ".agents/skills/git-change-management"
 
 
 class StructureTests(unittest.TestCase):
@@ -18,7 +19,6 @@ class StructureTests(unittest.TestCase):
             self.assertTrue((SKILL / reference).is_file(), reference)
         expected = {
             "SKILL.md", "references/staging-policy.md", "references/commit-policy.md",
-            "scripts/preflight.py", "tests/test_preflight.py", "tests/test_structure.py",
         }
         self.assertEqual(
             {str(path.relative_to(SKILL)) for path in SKILL.rglob("*") if path.is_file()},

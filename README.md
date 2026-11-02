@@ -1,22 +1,23 @@
 # ai-agents-toolkit
 
-Монорепозиторий переиспользуемых навыков и ролей для агентов. Небольшие навыки содержат собственные ресурсы; сложные подсистемы имеют отдельный компонент.
+Монорепозиторий переиспользуемых навыков и ролей для агентов. Инструкции находятся в каталогах навыков, технические ресурсы каждого навыка — в его компоненте.
 
 ## Каталог
 
 | Компонент | Назначение | Исходники |
 | --- | --- | --- |
 | `uer` | Ревью кода, Evidence Validation и контролируемый GitLab lifecycle | [Навык](.agents/skills/uer-review/SKILL.md), [руководство компонента](components/uer/README.md) |
-| `git-change-management` | Выборочный staging, проверка issue-веток и сообщений, отдельная авторизация commit и push | [Навык](.agents/skills/git-change-management/SKILL.md) |
+| `git-change-management` | Выборочный staging, проверка issue-веток и сообщений, отдельная авторизация commit и push | [Навык](.agents/skills/git-change-management/SKILL.md), [руководство компонента](components/git-change-management/README.md) |
+| `redmine-task-management` | Работа с Redmine через MCP и персональные YAML-сценарии создания и передачи задач | [Навык](.agents/skills/redmine-task-management/SKILL.md), [настройка и команды](components/redmine-task-management/README.md) |
 
 Методология UER находится в одном `SKILL.md`; независимая роль — в `.codex/agents/universal-reviewer.toml`. Инфраструктура Toolkit не определяет правила ревью.
 
 ## Структура
 
 ```text
-.agents/skills/<name>/     # SKILL.md, references, scripts и тесты навыка
+.agents/skills/<name>/     # Только SKILL.md и references для агента
 .codex/agents/             # Роли агентов
-components/uer/           # Runtime, контракты, команды, тесты и документы UER
+components/<name>/        # Код, скрипты, схемы, тесты, зависимости и документация
 scripts/                  # Установка и общий запуск проверок
 tests/                    # Проверки инфраструктуры Toolkit
 docs/                     # Общие правила устройства и расширения Toolkit
@@ -31,11 +32,12 @@ docs/                     # Общие правила устройства и р
 ```bash
 bash scripts/install-local.sh --target-home "$HOME" --component git-change-management
 bash scripts/install-local.sh --target-home "$HOME" --component uer
+bash scripts/install-local.sh --target-home "$HOME" --component redmine-task-management
 ```
 
 Можно повторить `--component NAME`, чтобы установить несколько компонентов, или передать `--all`. Прежний вызов только с `--target-home` сохраняется как установка всех компонентов.
 
-Installer создаёт абсолютные ссылки. Компонент `uer` подключает навык `uer-review` и роль `universal-reviewer.toml`; `git-change-management` — только свой навык. Установка простого навыка не требует исходников UER, Python или его runtime. До записи проверяются все выбранные источники, целевые пути и родительские каталоги. Существующие файлы и чужие ссылки не заменяются; повторная установка тех же ссылок безопасна. Неизбранные компоненты не проверяются и не устанавливаются.
+Installer создаёт абсолютные ссылки. Компонент `uer` подключает навык `uer-review` и роль `universal-reviewer.toml`; `git-change-management` и `redmine-task-management` — только свои навыки. Установка простого навыка не требует исходников UER, Python или его runtime. До записи проверяются все выбранные источники, целевые пути и родительские каталоги. Существующие файлы и чужие ссылки не заменяются; повторная установка тех же ссылок безопасна. Неизбранные компоненты не проверяются и не устанавливаются. Персональные шаблоны Redmine installer не создаёт и не переносит.
 
 Installer не редактирует глобальные `AGENTS.md` и `~/.codex/config.toml`. Перемещение репозитория нарушит абсолютные ссылки. Если новая роль или навык не видны в текущем сеансе Codex, откройте новый сеанс.
 
@@ -57,9 +59,11 @@ docker run --rm --mount type=bind,src="$PWD",dst=/workspace,readonly \
   ai-agents-toolkit-checks python scripts/check.py uer
 docker run --rm --mount type=bind,src="$PWD",dst=/workspace,readonly \
   ai-agents-toolkit-checks python scripts/check.py git-change-management
+docker run --rm --mount type=bind,src="$PWD",dst=/workspace,readonly \
+  ai-agents-toolkit-checks python scripts/check.py redmine-task-management
 ```
 
-Образ содержит зависимости текущих компонентов; их версии принадлежат `components/uer/requirements.txt`. Сам runner использует стандартную библиотеку. Installer проверяется только во временных home; тестовые коммиты создаются во временных Git-репозиториях контейнера. AI evaluations и внешние интеграции выполняются отдельно от детерминированных тестов.
+Образ содержит зависимости текущих компонентов; их версии принадлежат `components/uer/requirements.txt` и `components/redmine-task-management/requirements-dev.txt`. Сам runner использует стандартную библиотеку. Installer проверяется только во временных home; тестовые коммиты создаются во временных Git-репозиториях контейнера. Redmine-тесты используют синтетические маршруты и отдельные временные конфигурации пользователей. AI evaluations и внешние интеграции выполняются отдельно от детерминированных тестов.
 
 ## Использование
 
@@ -70,7 +74,9 @@ docker run --rm --mount type=bind,src="$PWD",dst=/workspace,readonly \
 Read-only preflight из проверяемого Git-репозитория:
 
 ```bash
-python3 "$HOME/.agents/skills/git-change-management/scripts/preflight.py" --message /absolute/path/to/message.txt
+python3 /absolute/path/to/ai-agents-toolkit/components/git-change-management/scripts/preflight.py --message /absolute/path/to/message.txt
 ```
 
 Preflight проверяет структурные Git-инварианты; авторизацию, смысл сообщения, принадлежность изменений задаче и отсутствие секретов проверяет агент. Правила `iss_<task_number>` и `refs #<task_number> BUGID: <task_number>` описаны в самом навыке. Подключение навыка через ссылку не доказывает его автоматический выбор моделью.
+
+Для Redmine нужен уже подключённый MCP-сервер. Скилл поддерживает анализ задач, явно запрошенные изменения и персональные сценарии создания/передачи. Шаблоны у каждого пользователя свои и находятся вне Git: по умолчанию `${XDG_CONFIG_HOME:-$HOME/.config}/ai-agents-toolkit/redmine-task-management/templates/`. Можно задать `REDMINE_TASK_TEMPLATES_DIR` или явно выбрать каталог в текущем чате; скрипты принимают `--templates-dir`. Формат существующих YAML версии 1 сохраняется. Перенос шаблонов, Docker-проверки и переход со старой установленной копии описаны в [руководстве компонента](components/redmine-task-management/README.md).

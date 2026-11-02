@@ -27,8 +27,8 @@ if [[ ! -x $runtime_dir/bin/python ]]; then
   exit 0
 fi
 
-skill_scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-if resolver_output=$("$runtime_dir/bin/python" -I "$skill_scripts/runtime.py" "$operation" --runtime-dir "$runtime_dir" -- "$@"); then
+component_scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+if resolver_output=$("$runtime_dir/bin/python" -I "$component_scripts/runtime.py" "$operation" --runtime-dir "$runtime_dir" -- "$@"); then
   if [[ $resolver_output == \{* ]]; then
     printf '%s\n' "$resolver_output"
     exit 0

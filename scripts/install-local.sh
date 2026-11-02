@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s --target-home ABSOLUTE_DIRECTORY [--all | --component NAME ...]\nComponents: uer, git-change-management\n' "$0" >&2
+  printf 'Usage: %s --target-home ABSOLUTE_DIRECTORY [--all | --component NAME ...]\nComponents: uer, git-change-management, redmine-task-management\n' "$0" >&2
 }
 
 if [[ $# -lt 2 || $1 != "--target-home" ]]; then
@@ -23,7 +23,7 @@ while [[ $# -gt 0 ]]; do
     --component)
       if [[ $# -lt 2 ]]; then usage; exit 2; fi
       case $2 in
-        uer|git-change-management) components+=("$2") ;;
+        uer|git-change-management|redmine-task-management) components+=("$2") ;;
         *) usage; exit 2 ;;
       esac
       shift 2
@@ -33,7 +33,7 @@ while [[ $# -gt 0 ]]; do
 done
 if $all && [[ ${#components[@]} -gt 0 ]]; then usage; exit 2; fi
 # Preserve the original invocation as an alias for --all.
-if [[ ${#components[@]} -eq 0 ]]; then components=(uer git-change-management); fi
+if [[ ${#components[@]} -eq 0 ]]; then components=(uer git-change-management redmine-task-management); fi
 
 if [[ $target_home != /* || ! -d $target_home ]]; then
   printf 'Target home must be an existing absolute directory: %s\n' "$target_home" >&2
@@ -47,6 +47,7 @@ targets=()
 labels=()
 uer_selected=false
 git_selected=false
+redmine_selected=false
 for component in "${components[@]}"; do
   case $component in
     uer)
@@ -61,6 +62,13 @@ for component in "${components[@]}"; do
       git_selected=true
       sources+=("$repo_root/.agents/skills/git-change-management")
       targets+=("$target_home/.agents/skills/git-change-management")
+      labels+=(Skill)
+      ;;
+    redmine-task-management)
+      if $redmine_selected; then continue; fi
+      redmine_selected=true
+      sources+=("$repo_root/.agents/skills/redmine-task-management")
+      targets+=("$target_home/.agents/skills/redmine-task-management")
       labels+=(Skill)
       ;;
   esac

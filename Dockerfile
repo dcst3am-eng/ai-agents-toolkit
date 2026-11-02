@@ -7,6 +7,9 @@ RUN apt-get update \
 COPY components/uer/requirements.txt /opt/uer-requirements.txt
 RUN python -m pip install --no-cache-dir -r /opt/uer-requirements.txt
 
+COPY components/redmine-task-management/requirements-dev.txt /opt/redmine-requirements.txt
+RUN python -m pip install --no-cache-dir -r /opt/redmine-requirements.txt
+
 ENV PYTHONDONTWRITEBYTECODE=1
 WORKDIR /workspace
 USER 65532:65532

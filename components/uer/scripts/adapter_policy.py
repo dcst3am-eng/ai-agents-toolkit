@@ -21,7 +21,7 @@ from typing import Any
 
 
 ADAPTER = ".review/adapter.yaml"
-SCHEMA = Path(__file__).resolve().parents[1] / "schema" / "adapter-v1.schema.json"
+SCHEMA = Path(__file__).resolve().parents[1] / "contracts" / "adapter-v1.schema.json"
 REF_PATTERN = re.compile(r"^[A-Za-z0-9_./-]+$")
 
 

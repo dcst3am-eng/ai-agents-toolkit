@@ -1,6 +1,6 @@
 # Project Adapter Contract v1
 
-The Project Adapter is project-owned declarative review context. It is not an agent, a command runner, or a replacement for the global `uer-review` method. Place it at `.review/adapter.yaml` in the reviewed repository. The canonical schema is `../schema/adapter-v1.schema.json` relative to this document.
+The Project Adapter is project-owned declarative review context. It is not an agent, a command runner, or a replacement for the global `uer-review` method. Place it at `.review/adapter.yaml` in the reviewed repository. The canonical schema is [adapter-v1.schema.json](../../../../components/uer/contracts/adapter-v1.schema.json) in the Toolkit UER component.
 
 ## Minimal adapter
 
@@ -65,16 +65,16 @@ MR resolution reads the adapter, instructions, documentation, and Skills from th
 
 The empty-override behavior follows [Codex CLI `0.164.0-alpha.11.1` source](https://github.com/openai/codex/blob/rust-v0.164.0-alpha.11.1/codex-rs/core/src/agents_md.rs): discovery selects the first regular candidate in a directory before the reader discards whitespace-only content. The [official AGENTS.md guide](https://learn.chatgpt.com/docs/agent-configuration/agents-md) states the filename precedence and that empty files add no instruction text; its wording alone does not distinguish sibling fallback from a claimed directory slot.
 
-The review entry point is `../scripts/run-resolver.sh` relative to this document. The supported v0.1 invocation uses `resolve --base-ref BASE_SHA --policy-ref TARGET_SHA --head-ref HEAD_SHA` with fixed full Git SHAs; the `--worktree` example below documents only the Experimental interface. It runs with Git and a separately prepared isolated Python runtime. `../scripts/runtime.py prepare` is the explicit setup operation; it takes an absolute `--runtime-dir` outside the Git repository and an absolute `--python` path to Python 3.12. It creates a venv, installs exactly the versions in the toolkit's `components/uer/requirements.txt`, records their hash, and refuses to replace an existing incompatible path. Repeating preparation against a matching runtime is a no-op. Review never installs packages.
+The review entry point is `components/uer/scripts/run-resolver.sh` relative to the Toolkit root. Resolve that root from the loaded Skill's real directory, including any installed symlink. The supported v0.1 invocation uses `resolve --base-ref BASE_SHA --policy-ref TARGET_SHA --head-ref HEAD_SHA` with fixed full Git SHAs; the `--worktree` example below documents only the Experimental interface. It runs with Git and a separately prepared isolated Python runtime. `components/uer/scripts/runtime.py prepare` is the explicit setup operation; it takes an absolute `--runtime-dir` outside the Git repository and an absolute `--python` path to Python 3.12. It creates a venv, installs exactly the versions in the toolkit's `components/uer/requirements.txt`, records their hash, and refuses to replace an existing incompatible path. Repeating preparation against a matching runtime is a no-op. Review never installs packages.
 
 The default runtime path is `$HOME/.local/share/uer-review/runtime-v1`. `UER_REVIEW_RUNTIME_DIR` or the launcher's `--runtime-dir` selects another already prepared location. The launcher uses that venv's Python and performs preflight before calling the resolver. Missing or stale runtime returns `policy_status=unavailable` with `pass_allowed=false` and a diagnostic. Examples, from the toolkit or any directory:
 
 ```bash
-bash /path/to/uer-review/scripts/run-resolver.sh resolve \
+bash /path/to/ai-agents-toolkit/components/uer/scripts/run-resolver.sh resolve \
   --repo /path/to/reviewed/repo --base-ref BASE_SHA \
   --policy-ref TARGET_SHA --head-ref HEAD_SHA
 
-bash /path/to/uer-review/scripts/run-resolver.sh resolve \
+bash /path/to/ai-agents-toolkit/components/uer/scripts/run-resolver.sh resolve \
   --repo /path/to/reviewed/repo --base-ref BASE_SHA --worktree
 ```
 

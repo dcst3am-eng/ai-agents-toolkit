@@ -10,9 +10,54 @@ INSTALLER = ROOT / "scripts" / "install-local.sh"
 SKILL = ROOT / ".agents" / "skills" / "uer-review" / "SKILL.md"
 GIT_SKILL = ROOT / ".agents" / "skills" / "git-change-management" / "SKILL.md"
 AGENT = ROOT / ".codex" / "agents" / "universal-reviewer.toml"
+REDMINE_SKILL = ROOT / ".agents/skills/redmine-task-management/SKILL.md"
 
 
 class FoundationTests(unittest.TestCase):
+    def test_select_redmine_installs_only_its_skill_and_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            conflict = home / ".agents/skills/uer-review"
+            conflict.parent.mkdir(parents=True)
+            conflict.write_text("user-owned")
+            for _ in range(2):
+                result = self.run_installer(home, selection=("--component", "redmine-task-management"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((home / ".agents/skills/redmine-task-management").readlink(), REDMINE_SKILL.parent)
+            self.assertEqual(conflict.read_text(), "user-owned")
+            self.assertFalse((home / ".agents/skills/git-change-management").exists())
+            self.assertFalse((home / ".codex").exists())
+            self.assertFalse((home / ".config").exists())
+
+    def test_redmine_selection_needs_no_other_component_sources(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="redmine source space ") as directory:
+            root = Path(directory)
+            source = root / "source repo"
+            (source / "scripts").mkdir(parents=True)
+            skill = source / ".agents/skills/redmine-task-management"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("instruction-only fixture")
+            home = root / "target home"
+            home.mkdir()
+            shutil.copy2(INSTALLER, source / "scripts/install-local.sh")
+            result = self.run_installer(home, source / "scripts/install-local.sh", ("--component", "redmine-task-management"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((home / ".agents/skills/redmine-task-management").resolve(), skill)
+            self.assertFalse((home / ".codex").exists())
+
+    def test_redmine_conflict_blocks_all_before_any_link_is_created(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            conflict = home / ".agents/skills/redmine-task-management"
+            conflict.mkdir(parents=True)
+            (conflict / "SKILL.md").write_text("user-owned")
+            result = self.run_installer(home, selection=("--all",))
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertEqual((conflict / "SKILL.md").read_text(), "user-owned")
+            self.assertFalse((home / ".agents/skills/uer-review").exists())
+            self.assertFalse((home / ".agents/skills/git-change-management").exists())
+            self.assertFalse((home / ".codex").exists())
+
     def run_installer(
         self, home: Path, installer: Path = INSTALLER, selection: tuple[str, ...] = ()
     ) -> subprocess.CompletedProcess[str]:
@@ -59,7 +104,7 @@ class FoundationTests(unittest.TestCase):
             for selection in (("--all",), ("--component", "uer", "--component", "git-change-management", "--component", "uer")):
                 result = self.run_installer(home, selection=selection)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(len(result.stdout.splitlines()), 3)
+                self.assertEqual(len(result.stdout.splitlines()), 4 if selection == ("--all",) else 3)
 
     def test_git_selection_needs_no_uer_sources(self) -> None:
         with tempfile.TemporaryDirectory(prefix="toolkit source space ") as directory:
@@ -92,6 +137,7 @@ class FoundationTests(unittest.TestCase):
             self.assertEqual(git_link.resolve(), GIT_SKILL.parent)
             self.assertTrue(agent_link.is_symlink())
             self.assertEqual(agent_link.resolve(), AGENT)
+            self.assertEqual((home / ".agents/skills/redmine-task-management").resolve(), REDMINE_SKILL.parent)
             self.assertFalse((home / ".codex" / "config.toml").exists())
 
     def test_git_skill_conflicts_do_not_partially_install(self) -> None:
@@ -140,11 +186,13 @@ class FoundationTests(unittest.TestCase):
             (source_repo / "scripts").mkdir(parents=True)
             (source_repo / ".agents" / "skills" / "uer-review").mkdir(parents=True)
             (source_repo / ".agents" / "skills" / "git-change-management").mkdir(parents=True)
+            (source_repo / ".agents/skills/redmine-task-management").mkdir(parents=True)
             (source_repo / ".codex" / "agents").mkdir(parents=True)
             target_home.mkdir()
             shutil.copy2(INSTALLER, source_repo / "scripts" / INSTALLER.name)
             shutil.copy2(SKILL, source_repo / ".agents" / "skills" / "uer-review" / "SKILL.md")
             shutil.copy2(GIT_SKILL, source_repo / ".agents" / "skills" / "git-change-management" / "SKILL.md")
+            shutil.copy2(REDMINE_SKILL, source_repo / ".agents/skills/redmine-task-management/SKILL.md")
             shutil.copy2(AGENT, source_repo / ".codex" / "agents" / AGENT.name)
 
             result = self.run_installer(target_home, source_repo / "scripts" / INSTALLER.name)

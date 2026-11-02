@@ -57,9 +57,9 @@ Immediately before a permitted commit, recheck the branch and task ID, index con
 
 Run the optional deterministic validator before committing when Python 3 is available:
 
-Run from the target Git repository, using the absolute path to this loaded skill's directory (resolve its global symlink if needed):
+Run from the target Git repository. Resolve the real directory of this loaded skill, including any installed symlink; the Toolkit root is three parents above that directory. The helper lives in `components/git-change-management/scripts/` under that root:
 
-`python3 /absolute/path/to/git-change-management/scripts/preflight.py --message /path/to/proposed-message.txt`
+`python3 /absolute/path/to/ai-agents-toolkit/components/git-change-management/scripts/preflight.py --message /path/to/proposed-message.txt`
 
 This validator checks structural Git invariants; it does **not** verify semantic message quality, code correctness, authorization, or absence of secrets. These require agent review. If the scope, index, branch, or content changed after authorization, request renewed approval rather than extending the previous permission.
 

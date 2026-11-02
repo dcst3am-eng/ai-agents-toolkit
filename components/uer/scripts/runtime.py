@@ -17,10 +17,9 @@ from pathlib import Path
 from typing import Any
 
 
-SKILL = Path(__file__).resolve().parents[1]
-TOOLKIT = SKILL.parents[2]
-REQUIREMENTS = TOOLKIT / "components/uer/requirements.txt"
-RESOLVER = SKILL / "scripts" / "adapter_policy.py"
+COMPONENT = Path(__file__).resolve().parents[1]
+REQUIREMENTS = COMPONENT / "requirements.txt"
+RESOLVER = COMPONENT / "scripts" / "adapter_policy.py"
 MARKER = ".uer-runtime.json"
 PYTHON_VERSION = (3, 12)
 IMPORTS = ("yaml", "jsonschema", "pathspec")
