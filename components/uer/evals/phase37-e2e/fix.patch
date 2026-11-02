@@ -1,0 +1,9 @@
+diff --git a/resources/agro/app/.review/e2e/phase37/label.py b/resources/agro/app/.review/e2e/phase37/label.py
+--- a/resources/agro/app/.review/e2e/phase37/label.py
++++ b/resources/agro/app/.review/e2e/phase37/label.py
+@@ -2,4 +2,4 @@
+
+
+ def visible_label(loading: bool, busy: str, idle: str) -> str:
+-    return idle if loading else busy
++    return busy if loading else idle

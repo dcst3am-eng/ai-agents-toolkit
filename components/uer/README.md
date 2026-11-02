@@ -95,3 +95,5 @@ UER не изменяет исходники, не устанавливает з
 TOML агента не создаёт отдельную read-only песочницу. Субагент наследует разрешения родительского сеанса; для технического ограничения записи выбирайте read-only режим родительского запуска. Это ограничение Codex, а не свойство Skill.
 
 Официальные механизмы: [Skills](https://learn.chatgpt.com/docs/build-skills), [Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents), [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md).
+
+Phase 3.7: [устранение причины инцидента и готовность](docs/uer-phase-3.7-readiness.md), [матрица точной CE версии](docs/uer-phase-3.7-capability-matrix.md), [runbook контрольного E2E](docs/uer-phase-3.7-e2e-runbook.md). Phase 3 остаётся BLOCKED до фактической проверки разрешённых live writes.

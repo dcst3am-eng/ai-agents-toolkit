@@ -1,24 +1,20 @@
-diff --git a/docs/tools.md b/docs/tools.md
---- a/docs/tools.md
-+++ b/docs/tools.md
-@@ -488,3 +488,13 @@
- reply и resolve. Наличие capability само по себе не даёт workflow разрешения.
- Сериализация защищает параллельные вызовы в одном MCP-процессе; между разными
- процессами оператор должен запускать один контролируемый workflow для discussion.
-+
-+## UER: controlled Approval и discussion freshness
-+
-+`get_mr_approval_context` читает фактические actor/membership, ревизии, MR approval state, settings/rules и готовность diff. Не утверждает, что выполнены независимое ревью, Evidence Validation или CI. При недоступных settings/rules (в том числе CE `404`) возвращает `constraints_verified=false`; это не разрешение на запись.
-+
-+`approve_mr_revision_checked` доступен только с `MCP_CAPABILITY_PROFILE=mr_approver` и `GITLAB_APPROVAL_WRITE_ENABLED=true`. Вход: numeric `projectId`, positive `mrIid`, `confirm=true`, полный `expectedRevision` (`base_sha`, `start_sha`, `head_sha`, `target_branch_head_sha`, `diff_version_id`). Перед POST проверяет actual actor, effective approval permissions, author/committer restrictions, reauthentication, collected diff с `patch_id_sha`, отсутствие незавершённой синхронизации и актуальные revisions. POST `/approve` передаёт `sha`, без transport retries. После записи повторно читает approvals и revision; успех требует actual approving user на том же HEAD. Повтор распознаёт уже применённое действие. Legacy `approve_mr` не используется как fallback. Подписанную policy и технические gate проверяет parent Toolkit; низкоуровневый tool не заменяет их.
-+
-+Для `create_mr_discussion_reply` и `resolve_mr_discussion` добавлен необязательный `expectedDiscussionSha256`: SHA-256 UTF-8 JSON-массива `[id, author.id, body, updated_at или null, system===true]` по всем notes в порядке API. Toolkit передаёт digest оценённых notes. MCP сверяет его и повторно читает discussion после revision/identity read перед записью. GitLab не предоставляет атомарный conditional PUT по digest, поэтому короткое внешнее окно гонки остаётся; изменение HEAD при Approval дополнительно защищено серверным параметром `sha`.
-+
-+Новый write profile не активирован глобально. Reviewer остаётся read-only, Merge capability не добавлена. Контрольный live write E2E требует отдельного разрешённого policy scope и подтверждения объекта; диагностика `388!6266` выполнялась только в preflight и закончилась ожидаемым DENY.
+diff --git a/.env.example b/.env.example
+index eb95180ba1c2f5e53590582dd9fe50edaf31295e..ac909f9e14d13f973d869db2e2961328554fa139 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1 +1,5 @@
+-GITLAB_BASE_URL=http://gitlab.lwo.by/api/v4
+\ No newline at end of file
++GITLAB_BASE_URL=https://gitlab.example/api/v4
++# Required independent credential destination pin; scheme and effective port must match.
++GITLAB_ALLOWED_ORIGIN=https://gitlab.example
++# Set true only for an explicitly approved HTTP origin. Prefer HTTPS.
++GITLAB_ALLOW_INSECURE_HTTP=false
 diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ffd83465bc459f29d23d212a93bb4478951d366d..91f0a7ea68c6eb1d30d635727d1f56a62b7eef92 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -93,3 +93,9 @@
+@@ -93,3 +93,15 @@
 
  [Unreleased]: https://gitlab.com/compare/v1.0.0...HEAD
  [1.0.0]: https://gitlab.com/releases/tag/v1.0.0
@@ -28,7 +24,1027 @@ diff --git a/CHANGELOG.md b/CHANGELOG.md
 +- Добавлены read-only `get_mr_approval_context` и opt-in `mr_approver` profile с `approve_mr_revision_checked`: SHA binding, synchronization/actor/rules checks, read-after-write и идемпотентность.
 +- Discussion writes дополнены digest-binding и повторным чтением notes непосредственно перед записью.
 +- CE API gaps обрабатываются fail-closed; legacy Approve не является fallback. Live write E2E новой реализации не выполнялся.
++
++## Unreleased — credential origin boundary
++
++- GitLabClient больше не выбирает fallback host; все HTTP методы требуют explicit API URL и независимый allowed origin до чтения credentials.
++- Redirect запрещены независимо от caller options; HTTP требует явного opt-in. Compose и примеры обновлены для fail-closed миграции.
++- Удалены response/error body и raw-diff sample из диагностических logs; добавлены synthetic origin/scheme/port/redirect/echo regression tests.
+diff --git a/README.md b/README.md
+index ce988311da5217f32204ff3fdbae1314b1bd5f36..3354b34e18f93e35cf8217b63290dd1337cadf9b 100644
+--- a/README.md
++++ b/README.md
+@@ -20,6 +20,7 @@ openssl rand -hex 24                > .secrets/mcp_auth_token
+
+ # 2. Настройте URL (для корпоративного GitLab)
+ echo "GITLAB_BASE_URL=https://gitlab.yourcompany.com/api/v4" > .env
++echo "GITLAB_ALLOWED_ORIGIN=https://gitlab.yourcompany.com" >> .env
+
+ # 3. Запустите
+ docker compose up -d
+@@ -128,7 +129,9 @@ Personal Access Token вашего аккаунта GitLab.
+
+ | Переменная         | Обязательна | По умолчанию                          | Описание                              |
+ | ------------------ | ----------- | ------------------------------------- | ------------------------------------- |
+-| `GITLAB_BASE_URL`  | —           | `https://gitlab.com/api/v4`           | URL GitLab API (Self-managed: задайте вручную) |
++| `GITLAB_BASE_URL` | Да | отсутствует | Явный GitLab API URL |
++| `GITLAB_ALLOWED_ORIGIN` | Да | отсутствует | Независимый доверенный origin: схема, host, port |
++| `GITLAB_ALLOW_INSECURE_HTTP` | Нет | `false` | Явное разрешение HTTP для точно закреплённого origin |
+ | `GITLAB_TOKEN`     | —           | —                                     | GitLab PAT (если нет `.secrets/` файла) |
+ | `MCP_AUTH_TOKEN`   | prod        | `dev-token` (только dev!)             | Bearer-токен для HTTP-эндпоинта       |
+ | `LOG_LEVEL`        | —           | `info`                                | Уровень логирования: `debug`/`info`/`warn`/`error` |
+@@ -164,6 +167,7 @@ Personal Access Token вашего аккаунта GitLab.
+   "args": [
+     "run", "-i", "--rm", "--network", "host",
+     "-e", "GITLAB_BASE_URL=https://gitlab.example.com/api/v4",
++    "-e", "GITLAB_ALLOWED_ORIGIN=https://gitlab.example.com",
+     "-e", "GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxxxxxx",
+     "gitlab-mr-review-mcp",
+     "node", "dist/server.js", "--stdio"
+@@ -204,3 +208,5 @@ Personal Access Token вашего аккаунта GitLab.
+ ## Лицензия
+
+ MIT
++
++Подготовка origin pin, безопасная миграция и запрет redirects: [граница credentials](docs/credential-origin-boundary.md). Изменения клиента намеренно fail-closed для старого profile без origin pin.
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 90f9e3b978435cdc5e0a20129dd51d552a3ebcf8..5bad8202ecdd327c7b04818f306e67457a948f09 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -8,7 +8,9 @@ services:
+       - mcp_auth_token
+     environment:
+       - LOG_LEVEL=info
+-      - GITLAB_BASE_URL=${GITLAB_BASE_URL:-https://gitlab.com/api/v4}
++      - GITLAB_BASE_URL=${GITLAB_BASE_URL:?Set explicit GitLab API base URL}
++      - GITLAB_ALLOWED_ORIGIN=${GITLAB_ALLOWED_ORIGIN:?Pin the trusted GitLab origin}
++      - GITLAB_ALLOW_INSECURE_HTTP=${GITLAB_ALLOW_INSECURE_HTTP:-false}
+     env_file:
+       - .env
+     restart: unless-stopped
+@@ -26,7 +28,9 @@ services:
+     command: sh
+     environment:
+       - NODE_ENV=development
+-      - GITLAB_BASE_URL=${GITLAB_BASE_URL:-https://gitlab.com/api/v4}
++      - GITLAB_BASE_URL=${GITLAB_BASE_URL:?Set explicit GitLab API base URL}
++      - GITLAB_ALLOWED_ORIGIN=${GITLAB_ALLOWED_ORIGIN:?Pin the trusted GitLab origin}
++      - GITLAB_ALLOW_INSECURE_HTTP=${GITLAB_ALLOW_INSECURE_HTTP:-false}
+     env_file:
+       - .env
+     secrets:
+diff --git a/docs/credential-origin-boundary.md b/docs/credential-origin-boundary.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e60198f676cea53346af0230cc3bf5747ee0df8
+--- /dev/null
++++ b/docs/credential-origin-boundary.md
+@@ -0,0 +1,19 @@
++# Граница отправки GitLab credentials
++
++Все три метода GitLabClient (`request`, `fetchAll`, `fetchPage`) используют один destination validator. API base и независимый allowed origin обязательны; fallback на gitlab.com удалён из клиента и Compose. Проверка выполняется до чтения токена и перед каждой страницей. Несовпадающие схема/host/effective port, userinfo, query/fragment в конфигурации, protocol-relative URL и выход из API prefix отклоняются.
++
++```text
++GITLAB_BASE_URL=https://gitlab.example/api/v4
++GITLAB_ALLOWED_ORIGIN=https://gitlab.example
++GITLAB_ALLOW_INSECURE_HTTP=false
++```
++
++Origin pin принадлежит доверенной конфигурации оператора. Он не выводится автоматически из base URL, MR или ответа сервера. Умышленная замена обоих значений доверенным оператором меняет endpoint; это не криптографическое подтверждение владельца хоста. HTTPS по умолчанию; существующий HTTP возможен только с `GITLAB_ALLOW_INSECURE_HTTP=true` и совпадением origin. HTTP не шифрует токен, даже если origin совпадает.
++
++Все redirect запрещены (`redirect=error`, значение caller не может его отменить). При смене корпоративного URL оператор задаёт новый проверенный base/pin вручную; клиент не следует Location и не переправляет token другому origin. Namespaced project/file пути с `%2F`, raw diff и API-пагинация поддерживаются.
++
++Ошибки содержат только фиксированную причину и числовой HTTP status. Произвольные response body/statusText/URL и network Error.message не логируются и не возвращаются как диагностические ошибки, поскольку они могут содержать отражённый credential. Значения secret и argv с токеном не нужны для диагностики.
++
++Миграция намеренно fail-closed: старый profile без `GITLAB_ALLOWED_ORIGIN` не запускается. Сначала подготовьте отдельный candidate profile, offline tools/list smoke и разрешённый read-only smoke, сохраните прежний profile/digest для rollback. Не меняйте active MCP автоматически.
++
++Инцидент предыдущей диагностики считается потенциальным раскрытием. Владелец подтвердил отзыв старого токена и установку нового 02.11.2026. Это подтверждение владельца, а не повторная отправка старого токена для проверки. Новый токен никогда не используется в synthetic regression tests. Операционная защита начинает действовать только после отдельно разрешённого переключения MCP на проверенный candidate.
+diff --git a/docs/deployment.md b/docs/deployment.md
+index f9984c77ea19f2ae0b117320bed0256ba296f4c8..3030fc575b3df895f47456c4f9af553b68dcd4e7 100644
+--- a/docs/deployment.md
++++ b/docs/deployment.md
+@@ -39,8 +39,9 @@ cp .env.example .env  # если файл существует, иначе со
+ Минимальное содержимое `.env`:
+
+ ```env
+-# URL вашего GitLab API (по умолчанию: https://gitlab.com/api/v4)
++# Явно заданный API URL и независимый origin pin (fallback отсутствует)
+ GITLAB_BASE_URL=https://gitlab.yourcompany.com/api/v4
++GITLAB_ALLOWED_ORIGIN=https://gitlab.yourcompany.com
+
+ # Уровень логирования: debug | info | warn | error
+ LOG_LEVEL=info
+@@ -97,6 +98,7 @@ docker service create \
+   --secret mcp_auth_token \
+   --env LOG_LEVEL=info \
+   --env GITLAB_BASE_URL=https://gitlab.yourcompany.com/api/v4 \
++  --env GITLAB_ALLOWED_ORIGIN=https://gitlab.yourcompany.com \
+   --env NODE_ENV=production \
+   --restart-condition on-failure \
+   --restart-max-attempts 3 \
+@@ -151,6 +153,7 @@ openssl rand -hex 24 > .secrets/mcp_auth_token
+ export GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxxxxxx
+ export MCP_AUTH_TOKEN=$(openssl rand -hex 24)
+ export GITLAB_BASE_URL=https://gitlab.yourcompany.com/api/v4
++export GITLAB_ALLOWED_ORIGIN=https://gitlab.yourcompany.com
+ export NODE_ENV=production
+ ```
+
+diff --git a/docs/perplexity.md b/docs/perplexity.md
+index 581df0d57442892d3ec24a336ca7d7d6de24b864..a70ce8dfaa2aa645e83490a51544c9d4225133f9 100644
+--- a/docs/perplexity.md
++++ b/docs/perplexity.md
+@@ -62,6 +62,7 @@ docker build -t gitlab-mr-review-mcp .
+     "run", "-i", "--rm",
+     "--network", "host",
+     "-e", "GITLAB_BASE_URL=https://gitlab.example.com/api/v4",
++    "-e", "GITLAB_ALLOWED_ORIGIN=https://gitlab.example.com",
+     "-e", "GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxxxxxx",
+     "gitlab-mr-review-mcp",
+     "node", "dist/server.js", "--stdio"
+@@ -81,6 +82,7 @@ docker build -t gitlab-mr-review-mcp .
+     "--network", "host",
+     "-v", "/Users/yourname/Projects/GitLab/.secrets:/app/.secrets:ro",
+     "-e", "GITLAB_BASE_URL=https://gitlab.example.com/api/v4",
++    "-e", "GITLAB_ALLOWED_ORIGIN=https://gitlab.example.com",
+     "gitlab-mr-review-mcp",
+     "node", "dist/server.js", "--stdio"
+   ]
+@@ -107,6 +109,7 @@ npm install && npm run build
+   "args": ["/path/to/project/dist/server.js", "--stdio"],
+   "env": {
+     "GITLAB_BASE_URL": "https://gitlab.example.com/api/v4",
++    "GITLAB_ALLOWED_ORIGIN": "https://gitlab.example.com",
+     "GITLAB_TOKEN": "glpat-xxxxxxxxxxxxxxxxxxxx"
+   }
+ }
+@@ -134,6 +137,7 @@ Cursor поддерживает MCP-серверы через конфигура
+         "run", "-i", "--rm",
+         "--network", "host",
+         "-e", "GITLAB_BASE_URL=https://gitlab.example.com/api/v4",
++    "-e", "GITLAB_ALLOWED_ORIGIN=https://gitlab.example.com",
+         "-e", "GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxxxxxx",
+         "gitlab-mr-review-mcp",
+         "node", "dist/server.js", "--stdio"
+@@ -153,6 +157,7 @@ Cursor поддерживает MCP-серверы через конфигура
+       "args": ["/path/to/project/dist/server.js", "--stdio"],
+       "env": {
+         "GITLAB_BASE_URL": "https://gitlab.example.com/api/v4",
++    "GITLAB_ALLOWED_ORIGIN": "https://gitlab.example.com",
+         "GITLAB_TOKEN": "glpat-xxxxxxxxxxxxxxxxxxxx"
+       }
+     }
+@@ -188,6 +193,7 @@ VS Code поддерживает MCP через расширение GitHub Copi
+         "run", "-i", "--rm",
+         "--network", "host",
+         "-e", "GITLAB_BASE_URL=https://gitlab.example.com/api/v4",
++    "-e", "GITLAB_ALLOWED_ORIGIN=https://gitlab.example.com",
+         "-e", "GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxxxxxx",
+         "gitlab-mr-review-mcp",
+         "node", "dist/server.js", "--stdio"
+@@ -208,6 +214,7 @@ VS Code поддерживает MCP через расширение GitHub Copi
+       "args": ["/path/to/project/dist/server.js", "--stdio"],
+       "env": {
+         "GITLAB_BASE_URL": "https://gitlab.example.com/api/v4",
++    "GITLAB_ALLOWED_ORIGIN": "https://gitlab.example.com",
+         "GITLAB_TOKEN": "glpat-xxxxxxxxxxxxxxxxxxxx"
+       }
+     }
+@@ -226,6 +233,7 @@ VS Code поддерживает MCP через расширение GitHub Copi
+       "args": ["/path/to/project/dist/server.js", "--stdio"],
+       "env": {
+         "GITLAB_BASE_URL": "https://gitlab.example.com/api/v4",
++    "GITLAB_ALLOWED_ORIGIN": "https://gitlab.example.com",
+         "GITLAB_TOKEN": "glpat-xxxxxxxxxxxxxxxxxxxx"
+       }
+     }
+@@ -256,6 +264,7 @@ JetBrains IDE (IntelliJ IDEA, PHPStorm, WebStorm и др.) поддержива
+         "run", "-i", "--rm",
+         "--network", "host",
+         "-e", "GITLAB_BASE_URL=https://gitlab.example.com/api/v4",
++    "-e", "GITLAB_ALLOWED_ORIGIN=https://gitlab.example.com",
+         "-e", "GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxxxxxx",
+         "gitlab-mr-review-mcp",
+         "node", "dist/server.js", "--stdio"
+@@ -278,6 +287,7 @@ JetBrains IDE (IntelliJ IDEA, PHPStorm, WebStorm и др.) поддержива
+   ],
+   "env": {
+     "GITLAB_BASE_URL": "https://gitlab.example.com/api/v4",
++    "GITLAB_ALLOWED_ORIGIN": "https://gitlab.example.com",
+     "GITLAB_TOKEN": "glpat-xxxxxxxxxxxxxxxxxxxx"
+   }
+ }
+@@ -293,6 +303,7 @@ JetBrains IDE (IntelliJ IDEA, PHPStorm, WebStorm и др.) поддержива
+       "args": ["/path/to/project/dist/server.js", "--stdio"],
+       "env": {
+         "GITLAB_BASE_URL": "https://gitlab.example.com/api/v4",
++    "GITLAB_ALLOWED_ORIGIN": "https://gitlab.example.com",
+         "GITLAB_TOKEN": "glpat-xxxxxxxxxxxxxxxxxxxx"
+       }
+     }
+@@ -314,6 +325,7 @@ JetBrains IDE (IntelliJ IDEA, PHPStorm, WebStorm и др.) поддержива
+       "args": [
+         "run", "-i", "--rm",
+         "-e", "GITLAB_BASE_URL=https://gitlab.example.com/api/v4",
++    "-e", "GITLAB_ALLOWED_ORIGIN=https://gitlab.example.com",
+         "-e", "GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxxxxxx",
+         "gitlab-mr-review-mcp",
+         "node", "dist/server.js", "--stdio"
+@@ -331,6 +343,7 @@ JetBrains IDE (IntelliJ IDEA, PHPStorm, WebStorm и др.) поддержива
+   "args": ["run", "-i", "--rm", "gitlab-mr-review-mcp", "node", "dist/server.js", "--stdio"],
+   "env": {
+     "GITLAB_BASE_URL": "https://gitlab.example.com/api/v4",
++    "GITLAB_ALLOWED_ORIGIN": "https://gitlab.example.com",
+     "GITLAB_TOKEN": "glpat-xxxxxxxxxxxxxxxxxxxx"
+   }
+ }
+diff --git a/docs/tools.md b/docs/tools.md
+index 37db5f252450be91b878c4acedb677075925cebd..eccbdaaca9604f70805dc6b9f6c4f2d771723bb2 100644
+--- a/docs/tools.md
++++ b/docs/tools.md
+@@ -488,3 +488,19 @@ State остаётся неизменным. Подписанная Hybrid Polic
+ reply и resolve. Наличие capability само по себе не даёт workflow разрешения.
+ Сериализация защищает параллельные вызовы в одном MCP-процессе; между разными
+ процессами оператор должен запускать один контролируемый workflow для discussion.
++
++## UER: controlled Approval и discussion freshness
++
++`get_mr_approval_context` читает фактические actor/membership, ревизии, MR approval state, settings/rules и готовность diff. Не утверждает, что выполнены независимое ревью, Evidence Validation или CI. При непроверенной edition/revision и недоступных обязательных EE settings/rules возвращает `constraints_verified=false`. Точная подтверждённая CE версия использует отдельный source-backed capability profile, описанный ниже.
++
++`approve_mr_revision_checked` доступен только с `MCP_CAPABILITY_PROFILE=mr_approver` и `GITLAB_APPROVAL_WRITE_ENABLED=true`. Вход: numeric `projectId`, positive `mrIid`, `confirm=true`, полный `expectedRevision` (`base_sha`, `start_sha`, `head_sha`, `target_branch_head_sha`, `diff_version_id`). Перед POST проверяет actual actor, effective approval permissions, author/committer restrictions, reauthentication, collected diff с `patch_id_sha`, отсутствие незавершённой синхронизации и актуальные revisions. POST `/approve` передаёт `sha`, без transport retries. После записи повторно читает approvals и revision; успех требует actual approving user на том же HEAD. Повтор распознаёт уже применённое действие. Legacy `approve_mr` не используется как fallback. Подписанную policy и технические gate проверяет parent Toolkit; низкоуровневый tool не заменяет их.
++
++Для `create_mr_discussion_reply` и `resolve_mr_discussion` добавлен необязательный `expectedDiscussionSha256`: SHA-256 UTF-8 JSON-массива `[id, author.id, body, updated_at или null, system===true]` по всем notes в порядке API. Toolkit передаёт digest оценённых notes. MCP сверяет его и повторно читает discussion после revision/identity read перед записью. GitLab не предоставляет атомарный conditional PUT по digest, поэтому короткое внешнее окно гонки остаётся; изменение HEAD при Approval дополнительно защищено серверным параметром `sha`.
++
++Новый write profile не активирован глобально. Reviewer остаётся read-only, Merge capability не добавлена. Контрольный live write E2E требует отдельного разрешённого policy scope и подтверждения объекта; диагностика `388!6266` выполнялась только в preflight и закончилась ожидаемым DENY.
++
++### GitLab CE 18.11.12: actual approval eligibility
++
++Provider `gitlab-ce-18.11.12` активируется только после свежего API `/version` с `enterprise=false`, версией `18.11.12` и точной известной revision `592c6ce238b` (либо её полным SHA). Entity `user_can_approve` и CE ApprovalService используют один upstream predicate. Поэтому effective eligibility проверяется через API фактического actor; EE endpoints не опрашиваются и обозначаются `not_applicable_ce`, а не «настройки разрешают». Source: [CE Approvable exact revision](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/592c6ce238b6ade2469aaf1bb7e6adb9921aba95/app/models/concerns/approvable.rb).
++
++Signed policy, scope, state, actor и SHA gates остаются обязательными. Неизвестные CE version/revision, недоказанная edition, неполный/ложный eligibility блокируют запись. Для EE используются настоящие settings/rules. Ошибки endpoints различаются как `authentication_failed` (401), `authorization_failed` (403), `not_found_unknown_cause` (404) и `unavailable_unknown_cause`; 404 не определяет edition. `approved` не доказывает approval фактического пользователя: подтверждается его ID в `approved_by` и согласованное `user_has_approved`.
+diff --git a/src/gitlab/__tests__/client.test.ts b/src/gitlab/__tests__/client.test.ts
+index 6269318f3047b452ff244fe242b8d3049f7aaf25..cbadc5cc4c3db35b2f86dbfb63316ea87788fc14 100644
+--- a/src/gitlab/__tests__/client.test.ts
++++ b/src/gitlab/__tests__/client.test.ts
+@@ -9,6 +9,8 @@ describe('GitLabClient', () => {
+
+   beforeEach(() => {
+     vi.clearAllMocks();
++    vi.stubEnv('GITLAB_BASE_URL', 'https://gitlab.example/api/v4');
++    vi.stubEnv('GITLAB_ALLOWED_ORIGIN', 'https://gitlab.example');
+     (fs.existsSync as ReturnType<typeof vi.fn>).mockReturnValue(true);
+     (fs.readFileSync as ReturnType<typeof vi.fn>).mockReturnValue(token);
+     vi.stubGlobal('fetch', vi.fn());
+@@ -18,6 +20,8 @@ describe('GitLabClient', () => {
+
+   afterEach(() => {
+     delete process.env['GITLAB_TOKEN'];
++    vi.unstubAllEnvs();
++    vi.unstubAllGlobals();
+   });
+
+   it('should make a successful request', async () => {
+@@ -35,8 +39,11 @@ describe('GitLabClient', () => {
+     if (result.ok) {
+       expect(result.value).toEqual(mockData);
+     }
++    expect(String(vi.mocked(global.fetch).mock.calls[0]![0])).toContain(
++      'projects/1/merge_requests',
++    );
+     expect(global.fetch).toHaveBeenCalledWith(
+-      expect.stringContaining('projects/1/merge_requests'),
++      expect.any(URL),
+       expect.objectContaining({
+         headers: expect.any(Headers),
+       }),
+@@ -158,7 +165,7 @@ describe('GitLabClient', () => {
+     expect(result.ok).toBe(false);
+     if (!result.ok) {
+       expect(result.error.code).toBe('GITLAB_NETWORK_ERROR');
+-      expect(result.error.message).toContain('network failure');
++      expect(result.error.message).toBe('GitLab network request failed');
+     }
+   });
+
+diff --git a/src/gitlab/__tests__/credential_boundary.test.ts b/src/gitlab/__tests__/credential_boundary.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7a89a780216ce12a1d96da628f340a9a09222ea
+--- /dev/null
++++ b/src/gitlab/__tests__/credential_boundary.test.ts
+@@ -0,0 +1,209 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import fs from 'node:fs';
++import http from 'node:http';
++import { type AddressInfo } from 'node:net';
++import { GitLabClient } from '../client.js';
++import { log } from '../../utils/logger.js';
++import { getMrDiff } from '../../tools/get_mr_diff.js';
++vi.mock('node:fs');
++const token = 'synthetic-credential-canary';
++const safe = {
++  baseUrl: 'https://gitlab.example/api/v4',
++  allowedOrigin: 'https://gitlab.example',
++  token,
++};
++beforeEach(() => {
++  vi.clearAllMocks();
++  vi.stubEnv('GITLAB_BASE_URL', '');
++  vi.stubEnv('GITLAB_ALLOWED_ORIGIN', '');
++  vi.stubEnv('GITLAB_ALLOW_INSECURE_HTTP', '');
++  vi.mocked(fs.existsSync).mockReturnValue(true);
++  vi.mocked(fs.readFileSync).mockReturnValue(token);
++});
++afterEach(() => {
++  vi.unstubAllGlobals();
++  vi.unstubAllEnvs();
++  vi.restoreAllMocks();
++});
++
++describe('credential destination boundary', () => {
++  it.each([
++    {},
++    { baseUrl: safe.baseUrl },
++    { allowedOrigin: safe.allowedOrigin },
++    { ...safe, baseUrl: ' https://gitlab.example/api/v4' },
++    { ...safe, baseUrl: 'https://gitlab.example/api/v4\n' },
++    { ...safe, allowedOrigin: 'https://gitlab.example/somepath' },
++    { ...safe, allowedOrigin: 'https://gitlab.example?token=secret' },
++    { ...safe, baseUrl: 'https://gitlab.example./api/v4' },
++    { ...safe, baseUrl: 'http://gitlab.example/api/v4', allowedOrigin: 'http://gitlab.example' },
++    { ...safe, baseUrl: 'https://gitlab.com/api/v4' },
++    { ...safe, baseUrl: 'http://gitlab.example/api/v4' },
++    { ...safe, baseUrl: 'https://gitlab.example:8443/api/v4' },
++    { ...safe, baseUrl: 'https://gitlab.example.attacker.invalid/api/v4' },
++    { ...safe, baseUrl: 'https://user:password@gitlab.example/api/v4' },
++    { ...safe, baseUrl: 'https://gitlab.example/api/v4?token=secret' },
++    { ...safe, baseUrl: 'https://gitlab.example/api/v4#fragment' },
++    { ...safe, baseUrl: 'file:///api/v4' },
++  ])('rejects invalid/missing configuration before reading credentials: %#', (config) => {
++    const fetcher = vi.fn();
++    vi.stubGlobal('fetch', fetcher);
++    expect(() => new GitLabClient(config)).toThrow();
++    expect(fs.readFileSync).not.toHaveBeenCalled();
++    expect(fetcher).not.toHaveBeenCalled();
++  });
++  it.each([
++    'https://evil.invalid/api/v4/user',
++    '//evil.invalid/api/v4/user',
++    'https://gitlab.example:8443/api/v4/user',
++    'http://gitlab.example/api/v4/user',
++    'https://gitlab.example.evil.invalid/api/v4/user',
++    '/../user',
++    '../../user',
++    'https://gitlab.example/elsewhere',
++    'https://gitlab.example/api/v40/user',
++    'https://gitlab.example/api/v4/%2e%2e/user',
++    ' https://evil.invalid/api/v4/user',
++    '\\\\evil.invalid/api/v4/user',
++  ])('denies unsafe URL through all request methods: %s', async (path) => {
++    const fetcher = vi.fn();
++    vi.stubGlobal('fetch', fetcher);
++    const client = new GitLabClient({ ...safe, token: undefined });
++    const results = await Promise.all([
++      client.request(path, {}, 0),
++      client.fetchAll(path),
++      client.fetchPage(path, 1, 20),
++    ]);
++    expect(results.every((r) => !r.ok)).toBe(true);
++    expect(fs.readFileSync).not.toHaveBeenCalled();
++    expect(fetcher).not.toHaveBeenCalled();
++  });
++  it('permits only exact configured origin and API prefix for real requests and pages', async () => {
++    const received: Array<{
++      url: string;
++      token: string | null;
++      redirect: RequestRedirect | undefined;
++    }> = [];
++    vi.stubGlobal(
++      'fetch',
++      vi.fn(async (input: URL | string, init: RequestInit) => {
++        received.push({
++          url: String(input),
++          token: new Headers(init.headers).get('Private-Token'),
++          redirect: init.redirect,
++        });
++        return new Response('[]', { headers: { 'X-Next-Page': '', 'X-Total-Pages': '1' } });
++      }),
++    );
++    const client = new GitLabClient({ ...safe, baseUrl: 'https://gitlab.EXAMPLE:443/api/v4' });
++    expect((await client.request('user', { redirect: 'follow' }, 0)).ok).toBe(true);
++    expect((await client.fetchAll('projects')).ok).toBe(true);
++    expect((await client.fetchPage('projects', 1, 10)).ok).toBe(true);
++    expect(received.map((v) => new URL(v.url).origin)).toEqual([
++      'https://gitlab.example',
++      'https://gitlab.example',
++      'https://gitlab.example',
++    ]);
++    expect(received.every((v) => v.token === token && v.redirect === 'error')).toBe(true);
++  });
++  it('does not expose echoed credentials through logs or returned errors', async () => {
++    const logs: string[] = [];
++    for (const level of ['info', 'debug', 'warn', 'error'] as const)
++      vi.spyOn(log, level).mockImplementation((...args) => {
++        logs.push(JSON.stringify(args));
++      });
++    vi.stubGlobal(
++      'fetch',
++      vi.fn(async () => new Response(token, { status: 500, statusText: token })),
++    );
++    const result = await new GitLabClient(safe).request('user', {}, 0);
++    expect(result.ok).toBe(false);
++    expect(JSON.stringify({ logs, result })).not.toContain(token);
++    vi.stubGlobal(
++      'fetch',
++      vi.fn(async () => {
++        throw new Error(token);
++      }),
++    );
++    const errors = await Promise.all([
++      new GitLabClient(safe).request('user', {}, 0),
++      new GitLabClient(safe).fetchAll('projects'),
++      new GitLabClient(safe).fetchPage('projects', 1, 20),
++    ]);
++    expect(JSON.stringify({ logs, errors })).not.toContain(token);
++  });
++});
++
++describe('real local redirect boundary with synthetic credentials only', () => {
++  it('never follows redirects to another origin even when caller requests follow', async () => {
++    let destinationHits = 0;
++    let sourceHits = 0;
++    const destination = http.createServer((_req, res) => {
++      destinationHits++;
++      res.end('{}');
++    });
++    await new Promise<void>((resolve) => destination.listen(0, '127.0.0.1', resolve));
++    const destinationOrigin = `http://127.0.0.1:${(destination.address() as AddressInfo).port}`;
++    const source = http.createServer((_req, res) => {
++      sourceHits++;
++      res.writeHead(302, { Location: destinationOrigin + '/api/v4/user' });
++      res.end();
++    });
++    await new Promise<void>((resolve) => source.listen(0, '127.0.0.1', resolve));
++    const sourceOrigin = `http://127.0.0.1:${(source.address() as AddressInfo).port}`;
++    try {
++      const client = new GitLabClient({
++        baseUrl: sourceOrigin + '/api/v4',
++        allowedOrigin: sourceOrigin,
++        allowInsecureHttp: true,
++        token,
++      });
++      const results = await Promise.all([
++        client.request('redirect', { redirect: 'follow' }, 0),
++        client.fetchAll('redirect'),
++        client.fetchPage('redirect', 1, 10),
++      ]);
++      expect(results.every((r) => !r.ok)).toBe(true);
++      expect(sourceHits).toBe(3);
++      expect(destinationHits).toBe(0);
++    } finally {
++      source.closeAllConnections();
++      destination.closeAllConnections();
++      await Promise.all([
++        new Promise<void>((resolve) => source.close(() => resolve())),
++        new Promise<void>((resolve) => destination.close(() => resolve())),
++      ]);
++    }
++  });
++});
++
++describe('successful raw response credential echo', () => {
++  it('keeps structured diff fallback without logging the raw HTTP200 body', async () => {
++    const logs: string[] = [];
++    for (const level of ['info', 'debug', 'warn', 'error'] as const)
++      vi.spyOn(log, level).mockImplementation((...args) => {
++        logs.push(JSON.stringify(args));
++      });
++    vi.stubGlobal(
++      'fetch',
++      vi.fn(async (input: URL | string) =>
++        String(input).endsWith('.diff')
++          ? new Response(token)
++          : new Response(
++              JSON.stringify([
++                {
++                  old_path: 'fixture.py',
++                  new_path: 'fixture.py',
++                  diff: '@@ -1 +1 @@\n-wrong\n+fixed',
++                },
++              ]),
++              { headers: { 'X-Next-Page': '' } },
++            ),
++      ),
++    );
++    const result = await getMrDiff(new GitLabClient(safe), { projectId: '388', mrIid: 7 });
++    expect(result.content[0]!.text).toContain('--- fixture.py');
++    expect(result.content[0]!.text).toContain('+fixed');
++    expect(JSON.stringify({ logs, result })).not.toContain(token);
++  });
++});
+diff --git a/src/gitlab/approval_constraints.ts b/src/gitlab/approval_constraints.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0542290bf27850da8a61f17fb0e10436a8cafc48
+--- /dev/null
++++ b/src/gitlab/approval_constraints.ts
+@@ -0,0 +1,143 @@
++import { z } from 'zod';
++import { type GitLabClient } from './client.js';
++import { type AppError, type Result } from '../utils/errors.js';
++
++const setting = z.object({ value: z.boolean() });
++const settingsSchema = z.object({
++  allow_author_approval: setting,
++  allow_committer_approval: setting,
++  require_reauthentication_to_approve: setting,
++});
++const rulesSchema = z.object({
++  rules: z.array(
++    z.object({
++      id: z.number().int().positive(),
++      approved: z.boolean(),
++      approvals_required: z.number().int().nonnegative(),
++      eligible_approvers: z.array(z.object({ id: z.number().int().positive() })),
++      contains_hidden_groups: z.boolean(),
++    }),
++  ),
++});
++const versionSchema = z.object({
++  version: z.string().regex(/^\d+\.\d+\.\d+$/),
++  revision: z.string().optional(),
++  enterprise: z.boolean(),
++});
++const unknownCapabilities = {
++  author_restriction: 'unknown',
++  committer_restriction: 'unknown',
++  reauthentication: 'unknown',
++  approval_rules: 'unknown',
++};
++
++function endpointStatus(result: Result<unknown, AppError>, valid: boolean): string {
++  if (result.ok) return valid ? 'available' : 'invalid_response';
++  if (result.error.context?.status === 401) return 'authentication_failed';
++  if (result.error.context?.status === 403) return 'authorization_failed';
++  if (result.error.context?.status === 404) return 'not_found_unknown_cause';
++  return 'unavailable_unknown_cause';
++}
++
++export interface ApprovalConstraints {
++  verified: boolean;
++  eligible: boolean;
++  reauthenticationRequired: boolean | null;
++  provider: string;
++  capabilities: Record<string, string>;
++  instance: { version: string; revision?: string; enterprise: boolean } | null;
++  endpointStatuses: Record<string, string>;
++  reason: string | null;
++}
++
++/** Source-backed capability interpretation, never an execution grant or policy bypass. */
++export async function readApprovalConstraints(
++  client: GitLabClient,
++  input: { projectId: string; mrIid: number },
++  actorId: number,
++  authorId: number,
++): Promise<ApprovalConstraints> {
++  const versionResult = await client.request<unknown>('version', {}, 0);
++  const version = versionSchema.safeParse(versionResult.ok ? versionResult.value : null);
++  const unknown = {
++    verified: false,
++    eligible: false,
++    reauthenticationRequired: null as boolean | null,
++    provider: 'unverified',
++    capabilities: unknownCapabilities,
++    instance: version.success ? version.data : null,
++    endpointStatuses: { version: endpointStatus(versionResult, version.success) } as Record<
++      string,
++      string
++    >,
++    reason: 'Installed GitLab capabilities could not be verified',
++  };
++  if (!version.success) return unknown;
++  // Exact CE source: gitlab-org/gitlab-foss commit 592c6ce238b6ade2469aaf1bb7e6adb9921aba95.
++  // Entity and ApprovalService use the same eligible_for_approval_by? predicate.
++  const knownCe =
++    version.data.enterprise === false &&
++    version.data.version === '18.11.12' &&
++    ['592c6ce238b', '592c6ce238b6ade2469aaf1bb7e6adb9921aba95'].includes(
++      version.data.revision ?? '',
++    );
++  if (knownCe)
++    return {
++      ...unknown,
++      verified: true,
++      eligible: true,
++      reauthenticationRequired: false,
++      provider: 'gitlab-ce-18.11.12',
++      reason: null,
++      capabilities: {
++        author_restriction: 'not_applicable_ce',
++        committer_restriction: 'not_applicable_ce',
++        reauthentication: 'not_applicable_ce',
++        approval_rules: 'not_applicable_ce',
++      },
++      endpointStatuses: {
++        ...unknown.endpointStatuses,
++        settings: 'not_requested_ce',
++        rules: 'not_requested_ce',
++      },
++    };
++  if (version.data.enterprise !== true) return unknown;
++  const settingsResult = await client.request<unknown>(
++    `projects/${input.projectId}/merge_request_approval_setting`,
++    {},
++    0,
++  );
++  const rulesResult = await client.request<unknown>(
++    `projects/${input.projectId}/merge_requests/${input.mrIid}/approval_state`,
++    {},
++    0,
++  );
++  const settings = settingsSchema.safeParse(settingsResult.ok ? settingsResult.value : null);
++  const rules = rulesSchema.safeParse(rulesResult.ok ? rulesResult.value : null);
++  const endpointStatuses = {
++    ...unknown.endpointStatuses,
++    settings: endpointStatus(settingsResult, settings.success),
++    rules: endpointStatus(rulesResult, rules.success),
++  };
++  if (!settings.success || !rules.success) return { ...unknown, endpointStatuses };
++  const authorAllowed = settings.data.allow_author_approval.value || authorId !== actorId;
++  const rulesAllow =
++    rules.data.rules.every((rule) => rule.approved || !rule.contains_hidden_groups) &&
++    (rules.data.rules.every((rule) => rule.approved) ||
++      rules.data.rules.some((rule) => rule.eligible_approvers.some((user) => user.id === actorId)));
++  return {
++    ...unknown,
++    verified: true,
++    eligible: authorAllowed && rulesAllow,
++    reauthenticationRequired: settings.data.require_reauthentication_to_approve.value,
++    provider: 'gitlab-ee-api',
++    reason: null,
++    endpointStatuses,
++    capabilities: {
++      author_restriction: 'server_setting',
++      committer_restriction: 'effective_server_eligibility',
++      reauthentication: 'server_setting',
++      approval_rules: 'server_rules',
++    },
++  };
++}
+diff --git a/src/gitlab/client.ts b/src/gitlab/client.ts
+index f58445a1a66ee6209529b2c718251636a7ac0153..44c258e0e603497e9a7e05fa324baca5bf56a946 100644
+--- a/src/gitlab/client.ts
++++ b/src/gitlab/client.ts
+@@ -1,3 +1,4 @@
++import { GitLabDestination, type DestinationOptions } from './destination.js';
+ import fs from 'node:fs';
+ import { log } from '../utils/logger.js';
+ import { type Result, failure, success, createError, type AppError } from '../utils/errors.js';
+@@ -39,25 +40,20 @@ class TokenBucket {
+   }
+ }
+
+-export interface GitLabClientOptions {
+-  baseUrl?: string;
++export interface GitLabClientOptions extends DestinationOptions {
+   token?: string;
+   tokenPath?: string;
+ }
+
+ export class GitLabClient {
+-  private readonly baseUrl: string;
++  private readonly destination: GitLabDestination;
+   private token: string | null = null;
+   private readonly tokenPath: string;
+   private readonly bucket: TokenBucket;
+
+   constructor(options: GitLabClientOptions = {}) {
+-    this.baseUrl = (
+-      options.baseUrl ||
+-      process.env.GITLAB_BASE_URL ||
+-      'https://gitlab.com/api/v4'
+-    ).replace(/\/$/, '');
+-    log.info(`GitLab Client initialized with Base URL: ${this.baseUrl}`);
++    this.destination = new GitLabDestination(options);
++    log.info('GitLab client destination validated');
+     this.tokenPath = options.tokenPath || '/run/secrets/gitlab_token';
+     this.token = options.token || null;
+     this.bucket = new TokenBucket(10, 600); // Capacity 10, 600 req/min
+@@ -69,18 +65,18 @@ export class GitLabClient {
+     // Priority 1: Docker Secrets (production / Docker Swarm)
+     try {
+       if (fs.existsSync(this.tokenPath)) {
+-        log.info(`Reading GitLab token from Docker secret: ${this.tokenPath}`);
++        log.debug('Reading configured GitLab token secret');
+         this.token = fs.readFileSync(this.tokenPath, 'utf8').trim();
+         return this.token;
+       }
+-    } catch (error) {
+-      log.error(`Failed to read token from ${this.tokenPath}`, error);
++    } catch {
++      log.error('Configured GitLab token secret unavailable');
+     }
+
+     // Priority 2: Local .secrets/ directory (developer workstation)
+     const localSecret = './.secrets/gitlab_token';
+     if (fs.existsSync(localSecret)) {
+-      log.info(`Reading GitLab token from local secret file: ${localSecret}`);
++      log.debug('Reading local GitLab token secret');
+       this.token = fs.readFileSync(localSecret, 'utf8').trim();
+       return this.token;
+     }
+@@ -93,10 +89,7 @@ export class GitLabClient {
+       return this.token;
+     }
+
+-    log.error(
+-      'GitLab token not found. Provide it via GITLAB_TOKEN env var, ' +
+-        `.secrets/gitlab_token file, or ${this.tokenPath} Docker secret.`,
+-    );
++    log.error('GitLab token source is unavailable');
+     throw new Error('GitLab token not found');
+   }
+
+@@ -107,8 +100,14 @@ export class GitLabClient {
+     rawResponse = false,
+     silentError = false,
+   ): Promise<Result<T, AppError>> {
+-    const url = path.startsWith('http') ? path : `${this.baseUrl}/${path.replace(/^\//, '')}`;
+-    log.debug(`Making request to: ${url}`);
++    let url: URL;
++    try {
++      url = this.destination.resolve(path);
++    } catch {
++      return failure(
++        createError('GITLAB_DESTINATION_DENIED', 'GitLab request destination is not permitted'),
++      );
++    }
+
+     await this.bucket.waitForToken();
+
+@@ -126,7 +125,12 @@ export class GitLabClient {
+     const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+     try {
+-      const response = await fetch(url, { ...options, headers, signal: controller.signal });
++      const response = await fetch(url, {
++        ...options,
++        headers,
++        signal: controller.signal,
++        redirect: 'error',
++      });
+       clearTimeout(timeoutId);
+
+       if (response.ok) {
+@@ -141,42 +145,33 @@ export class GitLabClient {
+
+       if (response.status === 401 || response.status === 403) {
+         if (!silentError) {
+-          log.error(
+-            `GitLab auth failed: ${response.status} ${response.statusText} for URL: ${url}`,
+-          );
++          log.error(`GitLab authentication or authorization failed: ${response.status}`);
+         }
+         return failure(
+-          createError('GITLAB_AUTH_ERROR', `GitLab auth failed: ${response.statusText}`, {
+-            status: response.status,
+-          }),
++          createError(
++            'GITLAB_AUTH_ERROR',
++            `GitLab authentication or authorization failed: ${response.status}`,
++            {
++              status: response.status,
++            },
++          ),
+         );
+       }
+
+       if ((response.status === 429 || response.status >= 500) && retries > 0) {
+         const backoff = Math.pow(2, 4 - retries) * 1000;
+         if (!silentError) {
+-          log.warn(`Retrying request to ${url} due to ${response.status}. Backoff: ${backoff}ms`);
++          log.warn(`Retrying GitLab request after status ${response.status}`);
+         }
+         await new Promise((resolve) => setTimeout(resolve, backoff));
+         return this.request(path, options, retries - 1, rawResponse, silentError);
+       }
+
+-      const errorData = await response.text().catch(() => 'No error body');
+-      if (!silentError) {
+-        log.error(`GitLab API error: ${response.status} ${response.statusText} for URL: ${url}`, {
+-          status: response.status,
+-          body: errorData.substring(0, 500),
+-        });
+-      }
++      if (!silentError) log.error('GitLab API request failed', { status: response.status });
+       return failure(
+-        createError(
+-          'GITLAB_API_ERROR',
+-          `GitLab API error: ${response.status} ${response.statusText}`,
+-          {
+-            status: response.status,
+-            body: errorData,
+-          },
+-        ),
++        createError('GITLAB_API_ERROR', `GitLab API request failed: ${response.status}`, {
++          status: response.status,
++        }),
+       );
+     } catch (error) {
+       clearTimeout(timeoutId);
+@@ -185,24 +180,18 @@ export class GitLabClient {
+
+       if (!isTimeout && retries > 0) {
+         const backoff = Math.pow(2, 4 - retries) * 1000;
+-        if (!silentError) {
+-          log.warn(`Retrying request to ${url} due to network error. Backoff: ${backoff}ms`, {
+-            error: error instanceof Error ? error.message : String(error),
+-          });
+-        }
++        if (!silentError) log.warn('Retrying GitLab request after network failure');
+         await new Promise((resolve) => setTimeout(resolve, backoff));
+         return this.request(path, options, retries - 1, rawResponse, silentError);
+       }
+
+       const message = isTimeout
+         ? `Request timed out after ${FETCH_TIMEOUT_MS}ms`
+-        : error instanceof Error
+-          ? error.message
+-          : String(error);
++        : 'GitLab network request failed';
+       const code = isTimeout ? 'GITLAB_TIMEOUT_ERROR' : 'GITLAB_NETWORK_ERROR';
+
+       if (!silentError) {
+-        log.error(`GitLab ${isTimeout ? 'timeout' : 'network error'} for URL: ${url}`, {
++        log.error(`GitLab ${isTimeout ? 'timeout' : 'network error'}`, {
+           error: message,
+         });
+       }
+@@ -219,9 +208,14 @@ export class GitLabClient {
+     let currentPath = path.includes('?') ? `${path}&per_page=100` : `${path}?per_page=100`;
+
+     while (true) {
+-      const url = currentPath.startsWith('http')
+-        ? currentPath
+-        : `${this.baseUrl}/${currentPath.replace(/^\//, '')}`;
++      let url: URL;
++      try {
++        url = this.destination.resolve(currentPath);
++      } catch {
++        return failure(
++          createError('GITLAB_DESTINATION_DENIED', 'GitLab request destination is not permitted'),
++        );
++      }
+       await this.bucket.waitForToken();
+       const token = this.ensureToken();
+       const headers = new Headers(options.headers);
+@@ -231,18 +225,20 @@ export class GitLabClient {
+       const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+       try {
+-        const response = await fetch(url, { ...options, headers, signal: controller.signal });
++        const response = await fetch(url, {
++          ...options,
++          headers,
++          signal: controller.signal,
++          redirect: 'error',
++        });
+         clearTimeout(timeoutId);
+
+         if (!response.ok) {
+-          const errorBody = await response.text().catch(() => 'No body');
+-          if (!silentError) {
+-            log.error(`Failed to fetch page: ${response.status} for URL: ${url}`, {
+-              body: errorBody.substring(0, 500),
+-            });
+-          }
++          if (!silentError) log.error('GitLab page request failed', { status: response.status });
+           return failure(
+-            createError('GITLAB_API_ERROR', `Failed to fetch page: ${response.status}`),
++            createError('GITLAB_API_ERROR', `Failed to fetch page: ${response.status}`, {
++              status: response.status,
++            }),
+           );
+         }
+
+@@ -272,13 +268,11 @@ export class GitLabClient {
+         const isTimeout = error instanceof Error && error.name === 'AbortError';
+         const message = isTimeout
+           ? `Request timed out after ${FETCH_TIMEOUT_MS}ms`
+-          : error instanceof Error
+-            ? error.message
+-            : String(error);
++          : 'GitLab network request failed';
+         const code = isTimeout ? 'GITLAB_TIMEOUT_ERROR' : 'GITLAB_NETWORK_ERROR';
+
+         if (!silentError) {
+-          log.error(`GitLab ${isTimeout ? 'timeout' : 'network error'} fetching page from ${url}`, {
++          log.error(`GitLab paginated ${isTimeout ? 'timeout' : 'network error'}`, {
+             error: message,
+           });
+         }
+@@ -313,7 +307,14 @@ export class GitLabClient {
+     ) {
+       return failure(createError('GITLAB_API_ERROR', 'Invalid pagination parameters'));
+     }
+-    const url = new URL(path.replace(/^\//, ''), `${this.baseUrl}/`);
++    let url: URL;
++    try {
++      url = this.destination.resolve(path);
++    } catch {
++      return failure(
++        createError('GITLAB_DESTINATION_DENIED', 'GitLab request destination is not permitted'),
++      );
++    }
+     url.searchParams.set('page', String(page));
+     url.searchParams.set('per_page', String(perPage));
+     await this.bucket.waitForToken();
+@@ -323,6 +324,7 @@ export class GitLabClient {
+       const response = await fetch(url, {
+         headers: { 'Private-Token': this.ensureToken() },
+         signal: controller.signal,
++        redirect: 'error',
+       });
+       if (!response.ok) {
+         return failure(
+@@ -359,10 +361,8 @@ export class GitLabClient {
+         nextPage: next ? Number(next) : null,
+         complete: !next,
+       });
+-    } catch (error) {
+-      return failure(
+-        createError('GITLAB_NETWORK_ERROR', error instanceof Error ? error.message : String(error)),
+-      );
++    } catch {
++      return failure(createError('GITLAB_NETWORK_ERROR', 'GitLab page network request failed'));
+     } finally {
+       clearTimeout(timeoutId);
+     }
+diff --git a/src/gitlab/destination.ts b/src/gitlab/destination.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ddbe95c2ac5e44c1d922a76be6bcc099d645a374
+--- /dev/null
++++ b/src/gitlab/destination.ts
+@@ -0,0 +1,59 @@
++/** Trusted host configuration; validate before loading or attaching any credential. */
++export interface DestinationOptions {
++  baseUrl?: string;
++  allowedOrigin?: string;
++  allowInsecureHttp?: boolean;
++}
++
++function hasUnsafeCharacters(value: string): boolean {
++  return [...value].some(
++    (character) =>
++      character.charCodeAt(0) <= 32 || character.charCodeAt(0) === 127 || character === '\\',
++  );
++}
++function parse(value: string | undefined): URL {
++  if (!value || hasUnsafeCharacters(value) || !/^https?:\/\//.test(value))
++    throw new Error('Explicit valid GitLab destination configuration is required');
++  const url = new URL(value);
++  if (url.username || url.password || url.search || url.hash)
++    throw new Error('GitLab destination must not contain credentials, query or fragment');
++  return url;
++}
++
++export class GitLabDestination {
++  readonly baseUrl: string;
++  private readonly origin: string;
++  private readonly prefix: string;
++
++  constructor(options: DestinationOptions) {
++    const base = parse(options.baseUrl ?? process.env.GITLAB_BASE_URL);
++    const allowed = parse(options.allowedOrigin ?? process.env.GITLAB_ALLOWED_ORIGIN);
++    if (allowed.pathname !== '/' || base.origin !== allowed.origin)
++      throw new Error('GitLab API origin differs from the independently pinned allowed origin');
++    const allowHttp =
++      options.allowInsecureHttp ?? process.env.GITLAB_ALLOW_INSECURE_HTTP === 'true';
++    if (base.protocol !== 'https:' && !(base.protocol === 'http:' && allowHttp === true))
++      throw new Error('GitLab HTTP transport requires explicit trusted opt-in');
++    this.prefix = base.pathname.replace(/\/$/, '');
++    if (!this.prefix.endsWith('/api/v4')) throw new Error('GitLab API base must end with /api/v4');
++    this.origin = allowed.origin;
++    this.baseUrl = base.origin + this.prefix;
++  }
++
++  resolve(path: string): URL {
++    if (!path || hasUnsafeCharacters(path) || path.startsWith('//'))
++      throw new Error('GitLab request destination is not permitted');
++    // A leading slash historically meant an API-relative path. Retain it, but
++    // validate the resolved result so traversal cannot escape the API prefix.
++    const url = new URL(path.replace(/^\/(?!\/)/, ''), this.baseUrl + '/');
++    if (
++      url.origin !== this.origin ||
++      url.username ||
++      url.password ||
++      url.hash ||
++      (url.pathname !== this.prefix && !url.pathname.startsWith(this.prefix + '/'))
++    )
++      throw new Error('GitLab request destination is not permitted');
++    return url;
++  }
++}
 diff --git a/src/server.ts b/src/server.ts
+index 01ce74e599c3d656df201713ccdfcf1e5388f0da..da976b1fc349eb40c736c1bb6c1e9d52ffb251b0 100644
 --- a/src/server.ts
 +++ b/src/server.ts
 @@ -1,3 +1,9 @@
@@ -41,7 +1057,7 @@ diff --git a/src/server.ts b/src/server.ts
  import http from 'node:http';
  import fs from 'node:fs';
  import { randomUUID } from 'node:crypto';
-@@ -56,9 +62,14 @@
+@@ -56,9 +62,14 @@ const PORT = Number(process.env.PORT) || 3000;
  const IS_STDIO = process.argv.includes('--stdio');
  const capabilityProfile = process.env.MCP_CAPABILITY_PROFILE ?? 'reviewer';
  if (
@@ -59,7 +1075,7 @@ diff --git a/src/server.ts b/src/server.ts
  ) {
    throw new Error('Unknown MCP_CAPABILITY_PROFILE');
  }
-@@ -115,6 +126,20 @@
+@@ -115,6 +126,20 @@ const MCP_AUTH_TOKEN = getMcpAuthToken();
   * Adding a new tool only requires a single entry here — no other files change.
   */
  function registerTools(mcpServer: McpServer, gitlabClient: GitLabClient) {
@@ -80,274 +1096,12 @@ diff --git a/src/server.ts b/src/server.ts
    mcpServer.tool('list_open_mrs', 'List open merge requests', listOpenMrsSchema.shape, (args) =>
      listOpenMrs(gitlabClient, args),
    );
-diff --git a/src/tools/controlled_approval.ts b/src/tools/controlled_approval.ts
-new file mode 100644
---- /dev/null
-+++ b/src/tools/controlled_approval.ts
-@@ -0,0 +1,258 @@
-+import { z } from 'zod';
-+import { type GitLabClient } from '../gitlab/client.js';
-+import { type McpToolResult } from '../utils/errors.js';
-+import { getGitLabWriteContext } from './controlled_discussions.js';
-+import { discussionWriteSchema, writeError, writeResult } from '../utils/discussion_write.js';
-+
-+export const getMrApprovalContextSchema = discussionWriteSchema.pick({
-+  projectId: true,
-+  mrIid: true,
-+});
-+export const approveMrRevisionCheckedSchema = discussionWriteSchema.omit({
-+  discussionId: true,
-+});
-+type MrInput = z.infer<typeof getMrApprovalContextSchema>;
-+const userId = z.number().int().positive();
-+const approvalsSchema = z.object({
-+  user_can_approve: z.boolean(),
-+  user_has_approved: z.boolean(),
-+  approved_by: z.array(z.object({ user: z.object({ id: userId }) })),
-+});
-+const setting = z.object({ value: z.boolean() });
-+const settingsSchema = z.object({
-+  allow_author_approval: setting,
-+  allow_committer_approval: setting,
-+  require_reauthentication_to_approve: setting,
-+});
-+const rulesSchema = z.object({
-+  rules: z.array(
-+    z.object({
-+      id: userId,
-+      approved: z.boolean(),
-+      approvals_required: z.number().int().nonnegative(),
-+      eligible_approvers: z.array(z.object({ id: userId })),
-+      contains_hidden_groups: z.boolean(),
-+    }),
-+  ),
-+});
-+const mrSchema = z.object({
-+  project_id: userId,
-+  iid: userId,
-+  state: z.string(),
-+  target_branch: z.string(),
-+  sha: z.string(),
-+  draft: z.boolean(),
-+  author: z.object({ id: userId }),
-+  detailed_merge_status: z.string(),
-+  diff_refs: z.object({ head_sha: z.string() }),
-+  head_pipeline: z.object({ id: userId, sha: z.string(), status: z.string() }).nullable(),
-+});
-+const contextSchema = z.object({
-+  project_id: userId,
-+  mr_iid: userId,
-+  user: z.object({ id: userId, state: z.string(), locked: z.boolean() }),
-+  membership: z.object({
-+    user_id: userId,
-+    access_level: z.number().int(),
-+    state: z.string(),
-+  }),
-+  revision: discussionWriteSchema.shape.expectedRevision,
-+});
-+const apiPath = (input: MrInput) => `projects/${input.projectId}/merge_requests/${input.mrIid}`;
-+
-+export async function getMrApprovalContext(
-+  client: GitLabClient,
-+  input: MrInput,
-+): Promise<McpToolResult> {
-+  if (!getMrApprovalContextSchema.safeParse(input).success)
-+    return writeError('INVALID_INPUT', 'Numeric MR identity required');
-+  const observed = await getGitLabWriteContext(client, input);
-+  if (observed.isError) return observed;
-+  const identity = contextSchema.safeParse(JSON.parse(observed.content[0]?.text ?? '{}'));
-+  if (!identity.success)
-+    return writeError('APPROVAL_UNAVAILABLE', 'Current approval identity is incomplete');
-+  const ctx = identity.data;
-+  if (
-+    ctx.project_id !== Number(input.projectId) ||
-+    ctx.mr_iid !== input.mrIid ||
-+    ctx.membership.user_id !== ctx.user.id
-+  )
-+    return writeError('APPROVAL_UNAVAILABLE', 'Foreign approval identity');
-+  const path = apiPath(input);
-+  const mrResult = await client.request<unknown>(path);
-+  const approvals = await client.request<unknown>(`${path}/approvals`);
-+  if (!mrResult.ok || !approvals.ok)
-+    return writeError('APPROVAL_UNAVAILABLE', 'MR or approval state API unavailable');
-+  const mr = mrSchema.safeParse(mrResult.value);
-+  const state = approvalsSchema.safeParse(approvals.value);
-+  if (
-+    !mr.success ||
-+    !state.success ||
-+    mr.data.project_id !== ctx.project_id ||
-+    mr.data.iid !== ctx.mr_iid ||
-+    mr.data.sha !== ctx.revision.head_sha
-+  )
-+    return writeError('APPROVAL_UNAVAILABLE', 'MR approval state is incomplete or changed');
-+  // These endpoints may be absent in CE or unavailable to the token. Neither is an implicit permission.
-+  const settingsResult = await client.request<unknown>(
-+    `projects/${input.projectId}/merge_request_approval_setting`,
-+    {},
-+    0,
-+  );
-+  const rulesResult = await client.request<unknown>(`${path}/approval_state`, {}, 0);
-+  const settings = settingsSchema.safeParse(settingsResult.ok ? settingsResult.value : null);
-+  const rules = rulesSchema.safeParse(rulesResult.ok ? rulesResult.value : null);
-+  const diffResult = await client.request<unknown>(
-+    `${path}/versions/${ctx.revision.diff_version_id}`,
-+  );
-+  const diff = z
-+    .object({
-+      id: userId,
-+      head_commit_sha: z.string(),
-+      patch_id_sha: z.string().regex(/^[0-9a-f]{40}$/),
-+    })
-+    .safeParse(diffResult.ok ? diffResult.value : null);
-+  const approvedBy = state.data.approved_by.map((entry) => entry.user.id);
-+  const consistent =
-+    state.data.user_has_approved === approvedBy.includes(ctx.user.id) &&
-+    new Set(approvedBy).size === approvedBy.length;
-+  const constraintsVerified = settings.success && rules.success && consistent;
-+  const authorAllowed =
-+    settings.success &&
-+    (settings.data.allow_author_approval.value || mr.data.author.id !== ctx.user.id);
-+  // The effective server permission accounts for committer restrictions; never infer identity from commit emails.
-+  const rulesAllow =
-+    rules.success &&
-+    rules.data.rules.every((rule) => rule.approved || !rule.contains_hidden_groups) &&
-+    (rules.data.rules.every((rule) => rule.approved) ||
-+      rules.data.rules.some((rule) =>
-+        rule.eligible_approvers.some((user) => user.id === ctx.user.id),
-+      ));
-+  const finalObserved = await getGitLabWriteContext(client, input);
-+  if (finalObserved.isError) return finalObserved;
-+  const finalIdentity = contextSchema.safeParse(JSON.parse(finalObserved.content[0]?.text ?? '{}'));
-+  if (!finalIdentity.success || JSON.stringify(finalIdentity.data) !== JSON.stringify(ctx))
-+    return writeError('STALE_REVIEW', 'MR revision or actor changed while evaluating approval');
-+  const canApprove =
-+    ctx.user.state === 'active' &&
-+    !ctx.user.locked &&
-+    ctx.membership.state === 'active' &&
-+    ctx.membership.access_level >= 30 &&
-+    authorAllowed &&
-+    rulesAllow &&
-+    (state.data.user_can_approve || approvedBy.includes(ctx.user.id));
-+  const ready =
-+    mr.data.sha === mr.data.diff_refs.head_sha &&
-+    diff.success &&
-+    diff.data.id === ctx.revision.diff_version_id &&
-+    diff.data.head_commit_sha === ctx.revision.head_sha &&
-+    !['checking', 'approvals_syncing', 'unchecked', 'preparing'].includes(
-+      mr.data.detailed_merge_status,
-+    );
-+  return writeResult({
-+    source: 'gitlab-api',
-+    checked_at: new Date().toISOString(),
-+    project_id: ctx.project_id,
-+    mr_iid: ctx.mr_iid,
-+    actor_id: ctx.user.id,
-+    ...ctx.revision,
-+    target_branch: mr.data.target_branch,
-+    state: mr.data.state,
-+    draft: mr.data.draft,
-+    approval_ready: ready,
-+    constraints_verified: constraintsVerified,
-+    reauthentication_required: settings.success
-+      ? settings.data.require_reauthentication_to_approve.value
-+      : null,
-+    can_approve: canApprove,
-+    approved_by: approvedBy,
-+    pipeline: mr.data.head_pipeline,
-+    // No review/coverage/CI assertions are synthesized from GitLab metadata.
-+    constraints_reason: constraintsVerified
-+      ? null
-+      : 'Approval settings/rules unavailable or incomplete',
-+  });
-+}
-+
-+const pending = new Map<string, Promise<unknown>>();
-+export async function approveMrRevisionChecked(
-+  client: GitLabClient,
-+  input: z.infer<typeof approveMrRevisionCheckedSchema>,
-+): Promise<McpToolResult> {
-+  if (
-+    process.env.MCP_CAPABILITY_PROFILE !== 'mr_approver' ||
-+    process.env.GITLAB_APPROVAL_WRITE_ENABLED !== 'true'
-+  )
-+    return writeError('WRITE_CAPABILITY_REQUIRED', 'Controlled approver capability unavailable');
-+  if (input.confirm !== true)
-+    return writeError('CONFIRMATION_REQUIRED', 'Explicit confirmation required');
-+  if (!approveMrRevisionCheckedSchema.safeParse(input).success)
-+    return writeError('INVALID_INPUT', 'Complete expected revision required');
-+  const key = apiPath(input);
-+  const previous = pending.get(key) ?? Promise.resolve();
-+  const run = previous
-+    .catch(() => undefined)
-+    .then(async () => {
-+      const before = await getMrApprovalContext(client, input);
-+      if (before.isError) return before;
-+      const value = JSON.parse(before.content[0]?.text ?? '{}') as Record<string, unknown>;
-+      if (Object.entries(input.expectedRevision).some(([k, v]) => value[k] !== v))
-+        return writeError('STALE_REVIEW', 'MR revision changed before approval');
-+      if (
-+        value.state !== 'opened' ||
-+        value.approval_ready !== true ||
-+        value.constraints_verified !== true ||
-+        value.can_approve !== true ||
-+        value.reauthentication_required !== false
-+      )
-+        return writeError(
-+          'APPROVAL_BLOCKED',
-+          'GitLab approval restrictions or synchronization prevent controlled approval',
-+        );
-+      const actor = value.actor_id as number;
-+      if ((value.approved_by as number[]).includes(actor))
-+        return writeResult({
-+          already_applied: true,
-+          approved_by_user_id: actor,
-+          head_sha: value.head_sha,
-+          verified: true,
-+        });
-+      // GitLab atomically compares SHA; never retry a mutating request at transport level.
-+      await client.request<unknown>(
-+        `${key}/approve`,
-+        {
-+          method: 'POST',
-+          body: JSON.stringify({ sha: input.expectedRevision.head_sha }),
-+        },
-+        0,
-+      );
-+      const after = await getMrApprovalContext(client, input);
-+      if (after.isError)
-+        return writeError(
-+          'UNKNOWN_POST_OUTCOME',
-+          'Approval reread unavailable; reconcile before retry',
-+        );
-+      const fresh = JSON.parse(after.content[0]?.text ?? '{}') as Record<string, unknown>;
-+      if (
-+        Object.entries(input.expectedRevision).some(([k, v]) => fresh[k] !== v) ||
-+        fresh.actor_id !== actor ||
-+        fresh.approval_ready !== true ||
-+        !(fresh.approved_by as number[]).includes(actor)
-+      )
-+        return writeError(
-+          'UNKNOWN_POST_OUTCOME',
-+          'Actual approval not verified at reviewed revision',
-+        );
-+      return writeResult({
-+        approved_by_user_id: actor,
-+        head_sha: fresh.head_sha,
-+        verified: true,
-+      });
-+    });
-+  pending.set(key, run);
-+  try {
-+    return await run;
-+  } finally {
-+    if (pending.get(key) === run) pending.delete(key);
-+  }
-+}
 diff --git a/src/tools/__tests__/controlled_approval.test.ts b/src/tools/__tests__/controlled_approval.test.ts
 new file mode 100644
+index 0000000000000000000000000000000000000000..c3e1398a8914ccdd554dbbad0fa7b2088f045c12
 --- /dev/null
 +++ b/src/tools/__tests__/controlled_approval.test.ts
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,304 @@
 +import { afterEach, describe, expect, it, vi } from 'vitest';
 +import { GitLabClient } from '../../gitlab/client.js';
 +import { success, failure, createError } from '../../utils/errors.js';
@@ -543,10 +1297,120 @@ new file mode 100644
 +    expect(f.posts).toEqual([]);
 +  });
 +});
++
++describe('verified GitLab CE18.11.12 constraints provider', () => {
++  it('uses fresh CE identity and effective eligibility without inventing EE rules', async () => {
++    const { client, f } = fixture();
++    f.enterprise = false;
++    f.settingsMissing = true;
++    const normal = vi.mocked(client.request).getMockImplementation()!;
++    vi.mocked(client.request).mockImplementation(async (...args) => {
++      if (args[0] === 'version')
++        return success({ version: '18.11.12', revision: '592c6ce238b', enterprise: false });
++      if (
++        args[0].endsWith('/approval_state') ||
++        args[0].endsWith('/merge_request_approval_setting')
++      )
++        throw new Error('verified CE must not probe EE endpoints');
++      return normal(...args);
++    });
++    const context = await getMrApprovalContext(client, input);
++    expect(context.isError).toBeUndefined();
++    expect(JSON.parse(context.content[0]!.text)).toMatchObject({
++      constraints_verified: true,
++      can_approve: true,
++      reauthentication_required: false,
++      constraints_provider: 'gitlab-ce-18.11.12',
++      constraint_capabilities: {
++        author_restriction: 'not_applicable_ce',
++        committer_restriction: 'not_applicable_ce',
++        reauthentication: 'not_applicable_ce',
++        approval_rules: 'not_applicable_ce',
++      },
++    });
++  });
++  it.each([
++    { version: '18.11.12', revision: 'unknown', enterprise: false },
++    { version: '18.11.13', revision: '592c6ce238b', enterprise: false },
++    { version: '18.11.12', revision: '592c6ce238b' },
++    { version: '18.11.12', revision: '592c6ce238b', enterprise: true },
++  ])('does not infer CE capabilities from a 404 or an unverified identity %#', async (version) => {
++    const { client, f } = fixture();
++    f.settingsMissing = true;
++    const normal = vi.mocked(client.request).getMockImplementation()!;
++    vi.mocked(client.request).mockImplementation(async (...args) =>
++      args[0] === 'version' ? success(version) : normal(...args),
++    );
++    const context = await getMrApprovalContext(client, input);
++    expect(JSON.parse(context.content[0]!.text).constraints_verified).toBe(false);
++  });
++  it('does not treat someone else approval as approval by the current actor', async () => {
++    vi.stubEnv('MCP_CAPABILITY_PROFILE', 'mr_approver');
++    vi.stubEnv('GITLAB_APPROVAL_WRITE_ENABLED', 'true');
++    const { client, f } = fixture();
++    const normal = vi.mocked(client.request).getMockImplementation()!;
++    vi.mocked(client.request).mockImplementation(async (...args) => {
++      if (args[0] === 'version')
++        return success({ version: '18.11.12', revision: '592c6ce238b', enterprise: false });
++      if (args[0].endsWith('/approvals'))
++        return success({
++          approved: true,
++          user_has_approved: f.approved,
++          user_can_approve: !f.approved,
++          approved_by: [{ user: { id: 99 } }, ...(f.approved ? [{ user: { id: 83 } }] : [])],
++        });
++      return normal(...args);
++    });
++    const result = await approveMrRevisionChecked(client, input);
++    expect(result.isError).toBeUndefined();
++    expect(f.posts).toHaveLength(1);
++    expect(f.approved).toBe(true);
++    expect((await approveMrRevisionChecked(client, input)).isError).toBeUndefined();
++    expect(f.posts).toHaveLength(1);
++  });
++});
++
++describe('approval endpoint failure classification', () => {
++  it.each([
++    [401, 'authentication_failed'],
++    [403, 'authorization_failed'],
++    [404, 'not_found_unknown_cause'],
++    [503, 'unavailable_unknown_cause'],
++  ] as const)('preserves %s without inventing CE capabilities', async (status, want) => {
++    const { client } = fixture();
++    const normal = vi.mocked(client.request).getMockImplementation()!;
++    vi.mocked(client.request).mockImplementation(async (...args) =>
++      args[0].endsWith('/merge_request_approval_setting')
++        ? failure(createError('GITLAB_API_ERROR', 'unavailable', { status }))
++        : normal(...args),
++    );
++    const result = await getMrApprovalContext(client, input);
++    expect(result.isError).toBeUndefined();
++    expect(JSON.parse(result.content[0]!.text)).toMatchObject({
++      constraints_verified: false,
++      endpoint_statuses: { settings: want },
++    });
++  });
++  it('fails closed when effective CE eligibility is false', async () => {
++    vi.stubEnv('MCP_CAPABILITY_PROFILE', 'mr_approver');
++    vi.stubEnv('GITLAB_APPROVAL_WRITE_ENABLED', 'true');
++    const { client, f } = fixture();
++    f.canApprove = false;
++    const normal = vi.mocked(client.request).getMockImplementation()!;
++    vi.mocked(client.request).mockImplementation(async (...args) =>
++      args[0] === 'version'
++        ? success({ version: '18.11.12', revision: '592c6ce238b', enterprise: false })
++        : normal(...args),
++    );
++    expect((await approveMrRevisionChecked(client, input)).isError).toBe(true);
++    expect(f.posts).toEqual([]);
++  });
++});
 diff --git a/src/tools/__tests__/discussion_lifecycle.test.ts b/src/tools/__tests__/discussion_lifecycle.test.ts
+index e0386dcdaa260d7cfcce8d074319e914bfc39326..ebf2a7738217f5ad35eb745b1ece468b322ef938 100644
 --- a/src/tools/__tests__/discussion_lifecycle.test.ts
 +++ b/src/tools/__tests__/discussion_lifecycle.test.ts
-@@ -34,7 +34,13 @@
+@@ -34,7 +34,13 @@ function fixture(
  ) {
    const client = new GitLabClient();
    const notes = [
@@ -561,7 +1425,7 @@ diff --git a/src/tools/__tests__/discussion_lifecycle.test.ts b/src/tools/__test
    ];
    let posts = 0,
      puts = 0,
-@@ -91,7 +97,9 @@
+@@ -91,7 +97,9 @@ function fixture(
          sha: options.changedHead ? 'e'.repeat(40) : head,
        });
      if (path.includes('/repository/branches/'))
@@ -572,7 +1436,7 @@ diff --git a/src/tools/__tests__/discussion_lifecycle.test.ts b/src/tools/__test
      if (path.endsWith('/discussions/existing')) {
        reads++;
        if (options.failReadback && posts)
-@@ -149,7 +157,10 @@
+@@ -149,7 +157,10 @@ describe('existing discussion lifecycle', () => {
      const f = fixture({ lostPost: true });
      const result = await createMrDiscussionReply(f.client, { ...input, body });
      expect(result.isError).toBeUndefined();
@@ -584,7 +1448,7 @@ diff --git a/src/tools/__tests__/discussion_lifecycle.test.ts b/src/tools/__test
      await createMrDiscussionReply(f.client, { ...input, body });
      expect(f.counts().posts).toBe(1);
    });
-@@ -191,3 +202,34 @@
+@@ -191,3 +202,34 @@ describe('existing discussion lifecycle', () => {
      expect(f.counts()).toMatchObject({ posts: 0, puts: 0 });
    });
  });
@@ -620,9 +1484,19 @@ diff --git a/src/tools/__tests__/discussion_lifecycle.test.ts b/src/tools/__test
 +  });
 +});
 diff --git a/src/tools/__tests__/discussion_profiles.integration.test.ts b/src/tools/__tests__/discussion_profiles.integration.test.ts
+index 6cc46ac26a672316ed5d1756a20728da7d090637..314e41b7762e5d947f9e1d945183916f3f0851b8 100644
 --- a/src/tools/__tests__/discussion_profiles.integration.test.ts
 +++ b/src/tools/__tests__/discussion_profiles.integration.test.ts
-@@ -35,7 +35,10 @@
+@@ -18,6 +18,8 @@ describe('discussion capability tool exposure', () => {
+       args: ['--import', 'tsx', 'src/server.ts', '--stdio'],
+       stderr: 'pipe',
+       env: {
++        GITLAB_BASE_URL: 'https://gitlab.example/api/v4',
++        GITLAB_ALLOWED_ORIGIN: 'https://gitlab.example',
+         MCP_CAPABILITY_PROFILE: profile,
+         GITLAB_DISCUSSION_WRITE_ENABLED: enabled,
+         MCP_AUTH_TOKEN: 'offline-profile-test',
+@@ -35,7 +37,10 @@ describe('discussion capability tool exposure', () => {
          expect(names).not.toContain('create_mr_inline_discussion');
        }
        if (!expected.length) {
@@ -634,7 +1508,7 @@ diff --git a/src/tools/__tests__/discussion_profiles.integration.test.ts b/src/t
          expect(result.isError).toBe(true);
        }
      } finally {
-@@ -43,3 +46,35 @@
+@@ -43,3 +48,37 @@ describe('discussion capability tool exposure', () => {
      }
    });
  });
@@ -651,6 +1525,8 @@ diff --git a/src/tools/__tests__/discussion_profiles.integration.test.ts b/src/t
 +      args: ['--import', 'tsx', 'src/server.ts', '--stdio'],
 +      stderr: 'pipe',
 +      env: {
++        GITLAB_BASE_URL: 'https://gitlab.example/api/v4',
++        GITLAB_ALLOWED_ORIGIN: 'https://gitlab.example',
 +        MCP_CAPABILITY_PROFILE: profile,
 +        GITLAB_APPROVAL_WRITE_ENABLED: enabled,
 +        MCP_AUTH_TOKEN: 'offline-profile-test',
@@ -670,7 +1546,394 @@ diff --git a/src/tools/__tests__/discussion_profiles.integration.test.ts b/src/t
 +    }
 +  });
 +});
+diff --git a/src/tools/__tests__/get_mr_review_context.integration.test.ts b/src/tools/__tests__/get_mr_review_context.integration.test.ts
+index f55eb95847a4df68fe7b4caf640dad9d2409e490..d79c67fec6e9ea37e5670dbaf87c519962e058f5 100644
+--- a/src/tools/__tests__/get_mr_review_context.integration.test.ts
++++ b/src/tools/__tests__/get_mr_review_context.integration.test.ts
+@@ -59,7 +59,11 @@ describe('get_mr_review_context with the real paginated client', () => {
+     );
+
+     const result = await getMrReviewContext(
+-      new GitLabClient({ token: 'test', baseUrl: 'https://gitlab.example/api/v4' }),
++      new GitLabClient({
++        token: 'test',
++        baseUrl: 'https://gitlab.example/api/v4',
++        allowedOrigin: 'https://gitlab.example',
++      }),
+       { projectId: '1', mrIid: 7 },
+     );
+     expect(result.isError).toBeUndefined();
+@@ -99,7 +103,11 @@ describe('get_mr_review_context with the real paginated client', () => {
+     );
+
+     const result = await getMrReviewContext(
+-      new GitLabClient({ token: 'test', baseUrl: 'https://gitlab.example/api/v4' }),
++      new GitLabClient({
++        token: 'test',
++        baseUrl: 'https://gitlab.example/api/v4',
++        allowedOrigin: 'https://gitlab.example',
++      }),
+       { projectId: '1', mrIid: 7 },
+     );
+     expect(result.isError).toBe(true);
+@@ -139,7 +147,11 @@ describe('get_mr_review_context with the real paginated client', () => {
+     );
+
+     const result = await getMrReviewContext(
+-      new GitLabClient({ token: 'test', baseUrl: 'https://gitlab.example/api/v4' }),
++      new GitLabClient({
++        token: 'test',
++        baseUrl: 'https://gitlab.example/api/v4',
++        allowedOrigin: 'https://gitlab.example',
++      }),
+       { projectId: '1', mrIid: 7 },
+     );
+     expect(result.isError).toBe(true);
+@@ -176,7 +188,11 @@ describe('get_mr_review_context with the real paginated client', () => {
+     );
+
+     const result = await getMrReviewContext(
+-      new GitLabClient({ token: 'test', baseUrl: 'https://gitlab.example/api/v4' }),
++      new GitLabClient({
++        token: 'test',
++        baseUrl: 'https://gitlab.example/api/v4',
++        allowedOrigin: 'https://gitlab.example',
++      }),
+       { projectId: '1', mrIid: 7 },
+     );
+     expect(result.isError).toBe(true);
+@@ -214,7 +230,11 @@ describe('get_mr_review_context with the real paginated client', () => {
+     );
+
+     const result = await getMrReviewContext(
+-      new GitLabClient({ token: 'test', baseUrl: 'https://gitlab.example/api/v4' }),
++      new GitLabClient({
++        token: 'test',
++        baseUrl: 'https://gitlab.example/api/v4',
++        allowedOrigin: 'https://gitlab.example',
++      }),
+       { projectId: '1', mrIid: 7 },
+     );
+     expect(result.isError).toBe(true);
+diff --git a/src/tools/__tests__/mr_note_operations.test.ts b/src/tools/__tests__/mr_note_operations.test.ts
+index 28ca6774fa71d55b9a69af42896ace81898c90ab..2399ce242bb939aa05c53a49308089f3813104b6 100644
+--- a/src/tools/__tests__/mr_note_operations.test.ts
++++ b/src/tools/__tests__/mr_note_operations.test.ts
+@@ -3,7 +3,11 @@ import { GitLabClient } from '../../gitlab/client.js';
+ import { createMrInternalNote, getMrNote, getMrNotesPage } from '../mr_note_operations.js';
+
+ const client = () =>
+-  new GitLabClient({ token: 'fixture', baseUrl: 'https://gitlab.example/api/v4' });
++  new GitLabClient({
++    token: 'fixture',
++    baseUrl: 'https://gitlab.example/api/v4',
++    allowedOrigin: 'https://gitlab.example',
++  });
+
+ describe('bounded MR note operations', () => {
+   afterEach(() => vi.unstubAllGlobals());
+diff --git a/src/tools/controlled_approval.ts b/src/tools/controlled_approval.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..af3bf34fb18b6718f523eb8e9b5d8294f04b3cdb
+--- /dev/null
++++ b/src/tools/controlled_approval.ts
+@@ -0,0 +1,226 @@
++import { readApprovalConstraints } from '../gitlab/approval_constraints.js';
++import { z } from 'zod';
++import { type GitLabClient } from '../gitlab/client.js';
++import { type McpToolResult } from '../utils/errors.js';
++import { getGitLabWriteContext } from './controlled_discussions.js';
++import { discussionWriteSchema, writeError, writeResult } from '../utils/discussion_write.js';
++
++export const getMrApprovalContextSchema = discussionWriteSchema.pick({
++  projectId: true,
++  mrIid: true,
++});
++export const approveMrRevisionCheckedSchema = discussionWriteSchema.omit({
++  discussionId: true,
++});
++type MrInput = z.infer<typeof getMrApprovalContextSchema>;
++const userId = z.number().int().positive();
++const approvalsSchema = z.object({
++  user_can_approve: z.boolean(),
++  user_has_approved: z.boolean(),
++  approved_by: z.array(z.object({ user: z.object({ id: userId }) })),
++});
++const mrSchema = z.object({
++  project_id: userId,
++  iid: userId,
++  state: z.string(),
++  target_branch: z.string(),
++  sha: z.string(),
++  draft: z.boolean(),
++  author: z.object({ id: userId }),
++  detailed_merge_status: z.string(),
++  diff_refs: z.object({ head_sha: z.string() }),
++  head_pipeline: z.object({ id: userId, sha: z.string(), status: z.string() }).nullable(),
++});
++const contextSchema = z.object({
++  project_id: userId,
++  mr_iid: userId,
++  user: z.object({ id: userId, state: z.string(), locked: z.boolean() }),
++  membership: z.object({
++    user_id: userId,
++    access_level: z.number().int(),
++    state: z.string(),
++  }),
++  revision: discussionWriteSchema.shape.expectedRevision,
++});
++const apiPath = (input: MrInput) => `projects/${input.projectId}/merge_requests/${input.mrIid}`;
++
++export async function getMrApprovalContext(
++  client: GitLabClient,
++  input: MrInput,
++): Promise<McpToolResult> {
++  if (!getMrApprovalContextSchema.safeParse(input).success)
++    return writeError('INVALID_INPUT', 'Numeric MR identity required');
++  const observed = await getGitLabWriteContext(client, input);
++  if (observed.isError) return observed;
++  const identity = contextSchema.safeParse(JSON.parse(observed.content[0]?.text ?? '{}'));
++  if (!identity.success)
++    return writeError('APPROVAL_UNAVAILABLE', 'Current approval identity is incomplete');
++  const ctx = identity.data;
++  if (
++    ctx.project_id !== Number(input.projectId) ||
++    ctx.mr_iid !== input.mrIid ||
++    ctx.membership.user_id !== ctx.user.id
++  )
++    return writeError('APPROVAL_UNAVAILABLE', 'Foreign approval identity');
++  const path = apiPath(input);
++  const mrResult = await client.request<unknown>(path);
++  const approvals = await client.request<unknown>(`${path}/approvals`);
++  if (!mrResult.ok || !approvals.ok)
++    return writeError('APPROVAL_UNAVAILABLE', 'MR or approval state API unavailable');
++  const mr = mrSchema.safeParse(mrResult.value);
++  const state = approvalsSchema.safeParse(approvals.value);
++  if (
++    !mr.success ||
++    !state.success ||
++    mr.data.project_id !== ctx.project_id ||
++    mr.data.iid !== ctx.mr_iid ||
++    mr.data.sha !== ctx.revision.head_sha
++  )
++    return writeError('APPROVAL_UNAVAILABLE', 'MR approval state is incomplete or changed');
++  const constraints = await readApprovalConstraints(client, input, ctx.user.id, mr.data.author.id);
++  const diffResult = await client.request<unknown>(
++    `${path}/versions/${ctx.revision.diff_version_id}`,
++  );
++  const diff = z
++    .object({
++      id: userId,
++      head_commit_sha: z.string(),
++      patch_id_sha: z.string().regex(/^[0-9a-f]{40}$/),
++    })
++    .safeParse(diffResult.ok ? diffResult.value : null);
++  const approvedBy = state.data.approved_by.map((entry) => entry.user.id);
++  const consistent =
++    state.data.user_has_approved === approvedBy.includes(ctx.user.id) &&
++    new Set(approvedBy).size === approvedBy.length;
++  const constraintsVerified = constraints.verified && consistent;
++  const finalObserved = await getGitLabWriteContext(client, input);
++  if (finalObserved.isError) return finalObserved;
++  const finalIdentity = contextSchema.safeParse(JSON.parse(finalObserved.content[0]?.text ?? '{}'));
++  if (!finalIdentity.success || JSON.stringify(finalIdentity.data) !== JSON.stringify(ctx))
++    return writeError('STALE_REVIEW', 'MR revision or actor changed while evaluating approval');
++  const canApprove =
++    ctx.user.state === 'active' &&
++    !ctx.user.locked &&
++    ctx.membership.state === 'active' &&
++    ctx.membership.access_level >= 30 &&
++    constraintsVerified &&
++    constraints.eligible &&
++    (state.data.user_can_approve || approvedBy.includes(ctx.user.id));
++  const ready =
++    mr.data.sha === mr.data.diff_refs.head_sha &&
++    diff.success &&
++    diff.data.id === ctx.revision.diff_version_id &&
++    diff.data.head_commit_sha === ctx.revision.head_sha &&
++    !['checking', 'approvals_syncing', 'unchecked', 'preparing'].includes(
++      mr.data.detailed_merge_status,
++    );
++  return writeResult({
++    source: 'gitlab-api',
++    checked_at: new Date().toISOString(),
++    project_id: ctx.project_id,
++    mr_iid: ctx.mr_iid,
++    actor_id: ctx.user.id,
++    ...ctx.revision,
++    target_branch: mr.data.target_branch,
++    state: mr.data.state,
++    draft: mr.data.draft,
++    approval_ready: ready,
++    constraints_verified: constraintsVerified,
++    reauthentication_required: constraints.reauthenticationRequired,
++    constraints_provider: constraints.provider,
++    constraint_capabilities: constraints.capabilities,
++    instance: constraints.instance,
++    endpoint_statuses: constraints.endpointStatuses,
++    user_can_approve: state.data.user_can_approve,
++    can_approve: canApprove,
++    approved_by: approvedBy,
++    pipeline: mr.data.head_pipeline,
++    // No review/coverage/CI assertions are synthesized from GitLab metadata.
++    constraints_reason: constraintsVerified
++      ? null
++      : (constraints.reason ?? 'Approval state is inconsistent'),
++  });
++}
++
++const pending = new Map<string, Promise<unknown>>();
++export async function approveMrRevisionChecked(
++  client: GitLabClient,
++  input: z.infer<typeof approveMrRevisionCheckedSchema>,
++): Promise<McpToolResult> {
++  if (
++    process.env.MCP_CAPABILITY_PROFILE !== 'mr_approver' ||
++    process.env.GITLAB_APPROVAL_WRITE_ENABLED !== 'true'
++  )
++    return writeError('WRITE_CAPABILITY_REQUIRED', 'Controlled approver capability unavailable');
++  if (input.confirm !== true)
++    return writeError('CONFIRMATION_REQUIRED', 'Explicit confirmation required');
++  if (!approveMrRevisionCheckedSchema.safeParse(input).success)
++    return writeError('INVALID_INPUT', 'Complete expected revision required');
++  const key = apiPath(input);
++  const previous = pending.get(key) ?? Promise.resolve();
++  const run = previous
++    .catch(() => undefined)
++    .then(async () => {
++      const before = await getMrApprovalContext(client, input);
++      if (before.isError) return before;
++      const value = JSON.parse(before.content[0]?.text ?? '{}') as Record<string, unknown>;
++      if (Object.entries(input.expectedRevision).some(([k, v]) => value[k] !== v))
++        return writeError('STALE_REVIEW', 'MR revision changed before approval');
++      if (
++        value.state !== 'opened' ||
++        value.approval_ready !== true ||
++        value.constraints_verified !== true ||
++        value.can_approve !== true ||
++        value.reauthentication_required !== false
++      )
++        return writeError(
++          'APPROVAL_BLOCKED',
++          'GitLab approval restrictions or synchronization prevent controlled approval',
++        );
++      const actor = value.actor_id as number;
++      if ((value.approved_by as number[]).includes(actor))
++        return writeResult({
++          already_applied: true,
++          approved_by_user_id: actor,
++          head_sha: value.head_sha,
++          verified: true,
++        });
++      // GitLab atomically compares SHA; never retry a mutating request at transport level.
++      await client.request<unknown>(
++        `${key}/approve`,
++        {
++          method: 'POST',
++          body: JSON.stringify({ sha: input.expectedRevision.head_sha }),
++        },
++        0,
++      );
++      const after = await getMrApprovalContext(client, input);
++      if (after.isError)
++        return writeError(
++          'UNKNOWN_POST_OUTCOME',
++          'Approval reread unavailable; reconcile before retry',
++        );
++      const fresh = JSON.parse(after.content[0]?.text ?? '{}') as Record<string, unknown>;
++      if (
++        Object.entries(input.expectedRevision).some(([k, v]) => fresh[k] !== v) ||
++        fresh.actor_id !== actor ||
++        fresh.approval_ready !== true ||
++        !(fresh.approved_by as number[]).includes(actor)
++      )
++        return writeError(
++          'UNKNOWN_POST_OUTCOME',
++          'Actual approval not verified at reviewed revision',
++        );
++      return writeResult({
++        approved_by_user_id: actor,
++        head_sha: fresh.head_sha,
++        verified: true,
++      });
++    });
++  pending.set(key, run);
++  try {
++    return await run;
++  } finally {
++    if (pending.get(key) === run) pending.delete(key);
++  }
++}
+diff --git a/src/tools/create_mr_discussion_reply.ts b/src/tools/create_mr_discussion_reply.ts
+index 2d3f1aefeda37e91f65cf36e43950081349e4f18..50cd112c9c62331afaef70fb3f98c8e82247395e 100644
+--- a/src/tools/create_mr_discussion_reply.ts
++++ b/src/tools/create_mr_discussion_reply.ts
+@@ -3,6 +3,7 @@ import { type GitLabClient } from '../gitlab/client.js';
+ import { type McpToolResult } from '../utils/errors.js';
+ import {
+   checkDiscussionRevision,
++  checkDiscussionFreshness,
+   discussionPath,
+   discussionWriteAllowed,
+   discussionWriteSchema,
+@@ -31,6 +32,8 @@ export async function createMrDiscussionReply(
+     if (before.error) return before.error;
+     const context = await checkDiscussionRevision(client, input);
+     if (context.error) return context.error;
++    const changed = await checkDiscussionFreshness(client, input, before.value);
++    if (changed) return changed;
+     const marker = input.body.match(/<!-- UER-RES\/v1:[A-Za-z0-9._:-]+ -->/g);
+     if (marker && marker.length !== 1)
+       return writeError('INVALID_INPUT', 'Reply must have exactly one stable resolution marker');
+diff --git a/src/tools/get_mr_diff.ts b/src/tools/get_mr_diff.ts
+index 038a8220f98fdf8c7699952bc97cae87ae6e2f22..e99f5ce5de040590a2d1aa66e731d4e059aaa6bf 100644
+--- a/src/tools/get_mr_diff.ts
++++ b/src/tools/get_mr_diff.ts
+@@ -41,9 +41,6 @@ export async function getMrDiff(
+       log.info(
+         `Raw response for MR ${mrIid} is not a unified diff (possibly HTML or JSON). Falling back.`,
+       );
+-      if (diffText.trim().length > 0) {
+-        log.debug(`Raw sample: ${diffText.trim().substring(0, 100)}`);
+-      }
+     }
+   }
+
+diff --git a/src/tools/resolve_mr_discussion.ts b/src/tools/resolve_mr_discussion.ts
+index 472fd7e25b27e66ff0c9012fe9ae68a9dba8a4a0..460a53baa3c46511f2bbdeb28817865be675bf15 100644
+--- a/src/tools/resolve_mr_discussion.ts
++++ b/src/tools/resolve_mr_discussion.ts
+@@ -3,6 +3,7 @@ import { type GitLabClient } from '../gitlab/client.js';
+ import { type McpToolResult } from '../utils/errors.js';
+ import {
+   checkDiscussionRevision,
++  checkDiscussionFreshness,
+   discussionPath,
+   discussionWriteAllowed,
+   discussionWriteSchema,
+@@ -24,6 +25,8 @@ export async function resolveMrDiscussion(
+     if (before.error) return before.error;
+     const context = await checkDiscussionRevision(client, input);
+     if (context.error) return context.error;
++    const changed = await checkDiscussionFreshness(client, input, before.value);
++    if (changed) return changed;
+     const resolvable = before.value.notes.filter((note) => note.resolvable);
+     if (!resolvable.length)
+       return writeError('DISCUSSION_NOT_RESOLVABLE', 'Existing discussion is not resolvable');
+@@ -49,6 +52,10 @@ export async function resolveMrDiscussion(
+         'UNKNOWN_PUT_OUTCOME',
+         'Resolution not verified; reread discussion before retrying',
+       );
+-    return writeResult({ id: input.discussionId, resolved: true, verified: true });
++    return writeResult({
++      id: input.discussionId,
++      resolved: true,
++      verified: true,
++    });
+   });
+ }
 diff --git a/src/utils/discussion_write.ts b/src/utils/discussion_write.ts
+index 1c5911013832091795580f9d499dbb7d19ef0bc1..5e3565a5b787206015049139a76e8259e8cc973b 100644
 --- a/src/utils/discussion_write.ts
 +++ b/src/utils/discussion_write.ts
 @@ -1,3 +1,4 @@
@@ -678,7 +1941,7 @@ diff --git a/src/utils/discussion_write.ts b/src/utils/discussion_write.ts
  import { z } from 'zod';
  import { type GitLabClient } from '../gitlab/client.js';
  import { getGitLabWriteContext } from '../tools/controlled_discussions.js';
-@@ -23,6 +24,11 @@
+@@ -23,6 +24,11 @@ export const discussionWriteSchema = z.object({
        diff_version_id: z.number().int().positive().describe('Reviewed diff version ID'),
      })
      .describe('Complete revision observed by the trusted workflow'),
@@ -690,7 +1953,7 @@ diff --git a/src/utils/discussion_write.ts b/src/utils/discussion_write.ts
    confirm: z.boolean().describe('Explicit permission to perform this operation'),
  });
  export type DiscussionWriteInput = z.infer<typeof discussionWriteSchema>;
-@@ -34,6 +40,8 @@
+@@ -34,6 +40,8 @@ export const discussionSchema = z.object({
          id: z.number().int().positive(),
          body: z.string(),
          author: z.object({ id: z.number().int().positive() }),
@@ -699,7 +1962,7 @@ diff --git a/src/utils/discussion_write.ts b/src/utils/discussion_write.ts
          resolvable: z.boolean(),
          resolved: z.boolean().nullish(),
        }),
-@@ -99,15 +107,23 @@
+@@ -99,15 +107,23 @@ export async function checkDiscussionRevision(
    const value = JSON.parse(response.content[0]?.text ?? '{}') as {
      project_id: number;
      revision: Record<string, unknown>;
@@ -725,7 +1988,7 @@ diff --git a/src/utils/discussion_write.ts b/src/utils/discussion_write.ts
    return { actorId: value.user.id };
  }
 
-@@ -127,3 +143,35 @@
+@@ -127,3 +143,35 @@ export async function withDiscussionWrite(
      if (pending.get(key) === current) pending.delete(key);
    }
  }
@@ -761,55 +2024,3 @@ diff --git a/src/utils/discussion_write.ts b/src/utils/discussion_write.ts
 +    return writeError('STALE_DISCUSSION', 'Discussion changed before write');
 +  return undefined;
 +}
-diff --git a/src/tools/create_mr_discussion_reply.ts b/src/tools/create_mr_discussion_reply.ts
---- a/src/tools/create_mr_discussion_reply.ts
-+++ b/src/tools/create_mr_discussion_reply.ts
-@@ -3,6 +3,7 @@
- import { type McpToolResult } from '../utils/errors.js';
- import {
-   checkDiscussionRevision,
-+  checkDiscussionFreshness,
-   discussionPath,
-   discussionWriteAllowed,
-   discussionWriteSchema,
-@@ -31,6 +32,8 @@
-     if (before.error) return before.error;
-     const context = await checkDiscussionRevision(client, input);
-     if (context.error) return context.error;
-+    const changed = await checkDiscussionFreshness(client, input, before.value);
-+    if (changed) return changed;
-     const marker = input.body.match(/<!-- UER-RES\/v1:[A-Za-z0-9._:-]+ -->/g);
-     if (marker && marker.length !== 1)
-       return writeError('INVALID_INPUT', 'Reply must have exactly one stable resolution marker');
-diff --git a/src/tools/resolve_mr_discussion.ts b/src/tools/resolve_mr_discussion.ts
---- a/src/tools/resolve_mr_discussion.ts
-+++ b/src/tools/resolve_mr_discussion.ts
-@@ -3,6 +3,7 @@
- import { type McpToolResult } from '../utils/errors.js';
- import {
-   checkDiscussionRevision,
-+  checkDiscussionFreshness,
-   discussionPath,
-   discussionWriteAllowed,
-   discussionWriteSchema,
-@@ -24,6 +25,8 @@
-     if (before.error) return before.error;
-     const context = await checkDiscussionRevision(client, input);
-     if (context.error) return context.error;
-+    const changed = await checkDiscussionFreshness(client, input, before.value);
-+    if (changed) return changed;
-     const resolvable = before.value.notes.filter((note) => note.resolvable);
-     if (!resolvable.length)
-       return writeError('DISCUSSION_NOT_RESOLVABLE', 'Existing discussion is not resolvable');
-@@ -49,6 +52,10 @@
-         'UNKNOWN_PUT_OUTCOME',
-         'Resolution not verified; reread discussion before retrying',
-       );
--    return writeResult({ id: input.discussionId, resolved: true, verified: true });
-+    return writeResult({
-+      id: input.discussionId,
-+      resolved: true,
-+      verified: true,
-+    });
-   });
- }

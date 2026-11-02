@@ -1,0 +1,25 @@
+diff --git a/resources/agro/app/.review/e2e/phase37/label.py b/resources/agro/app/.review/e2e/phase37/label.py
+new file mode 100644
+--- /dev/null
++++ b/resources/agro/app/.review/e2e/phase37/label.py
+@@ -0,0 +1,5 @@
++"""Isolated UER E2E fixture. Never imported by the product application."""
++
++
++def visible_label(loading: bool, busy: str, idle: str) -> str:
++    return idle if loading else busy
+diff --git a/resources/agro/app/.review/e2e/phase37/test_label.py b/resources/agro/app/.review/e2e/phase37/test_label.py
+new file mode 100644
+--- /dev/null
++++ b/resources/agro/app/.review/e2e/phase37/test_label.py
+@@ -0,0 +1,10 @@
++import unittest
++from label import visible_label
++
++
++class LabelContractTests(unittest.TestCase):
++    def test_loading_uses_busy_label(self):
++        self.assertEqual(visible_label(True, "Saving", "Save"), "Saving")
++
++    def test_idle_uses_default_label(self):
++        self.assertEqual(visible_label(False, "Saving", "Save"), "Save")

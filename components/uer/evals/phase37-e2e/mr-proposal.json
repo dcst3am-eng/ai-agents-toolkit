@@ -1,0 +1,14 @@
+{
+  "kind": "mr_creation_proposal_only",
+  "project_id": 388,
+  "project_path": "smirnov_u/boxib",
+  "source_branch": "codex/uer-operations-e2e-3-7",
+  "target_branch": "iss_master_rev",
+  "title": "Draft: test: UER Phase 3.7 controlled operations — NO MERGE",
+  "description": "Isolated UER Operations E2E fixture under resources/agro/app/.review/e2e/phase37. Not imported by the product. Initial snapshot deliberately contains a reversed loading-label condition caught by two focused tests; a separate follow-up fix is prepared. Exercise independent review, finding publication, fix verification, discussion resolution and controlled SHA-bound approval only after exact signed authorization. DO NOT MERGE. No production source or deployment CI changes.",
+  "mr_iid": null,
+  "source_head_sha": "4f93f3864f45379c0112dd7b42cee97a10abb9d9",
+  "cached_target_sha": "42041b8c5543ff72bf61919fe5618d698947089a",
+  "requires_fresh_target_check": true,
+  "requires_remote_write_confirmation": true
+}

@@ -1,5 +1,7 @@
 # GitLab Review Operations v1 — Phase 3
 
+> Текущие security remediation, точный CE provider и условия переключения приведены в [Phase 3.7 readiness](uer-phase-3.7-readiness.md). Ниже сохранены ранние результаты Phase 3; ограничение CE provider до доработки не является текущим source-backed capability contract.
+
 Аудит и локальная реализация: 02.11.2026. Live-кейс: `388!6266`, только чтение и dry-run. Полный write E2E этой фазы **не выполнен**.
 
 ## Ответственность и путь исполнения
