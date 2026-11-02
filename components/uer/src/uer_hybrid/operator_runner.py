@@ -1,4 +1,6 @@
-"""Host-side assembly of separate MCP profiles for Hybrid state and publication."""
+"""Parent assembly: one interactive MCP connection or explicit autonomous profiles."""
+
+from contextlib import contextmanager
 
 from uer_state import ReviewStateRepository
 from uer_state.gitlab import GitLabStateBackend, GitLabStateWriter, IdentityPolicy
@@ -8,6 +10,13 @@ from uer_publication.operator_runner import _only
 
 from .policy import PolicyAuthority
 from .service import HybridExecutor
+
+
+INTERACTIVE_WRITE_TOOLS = frozenset({"create_mr_internal_note", "create_mr_inline_discussion",
+                                    "create_mr_discussion_reply", "resolve_mr_discussion", "approve_mr_revision_checked"})
+_TOOL_OPERATIONS = {"create_mr_internal_note": "state_writer", "create_mr_inline_discussion": "review_publisher",
+                    "create_mr_discussion_reply": "discussion_writer", "resolve_mr_discussion": "discussion_writer",
+                    "approve_mr_revision_checked": "mr_approver"}
 
 
 def build_hybrid_executor(*, envelope: dict, verification_key: bytes,
@@ -64,3 +73,82 @@ def build_hybrid_executor(*, envelope: dict, verification_key: bytes,
                               ReviewStateRepository(backend), writer, identity)
     executor.dry_run = dry_run
     return executor
+
+
+def build_executor(*, project_id: int, mr_iid: int, mcp_call: ToolCall | None = None,
+                   mode: str = "interactive", prior_policy_scope: str = "none",
+                   envelope: dict | None = None, write_tools: frozenset[str] = INTERACTIVE_WRITE_TOOLS,
+                   **autonomous_options) -> HybridExecutor:
+    """Normal host entrypoint: one controlled MCP, API-observed actor, no HMAC.
+
+    prior_policy_scope is trusted host configuration, never inferred from MR
+    notes. A known applicable or unresolved earlier signed scope must use the
+    explicit autonomous entrypoint. Denials never change modes.
+    """
+    from .policy import PolicyDenied
+    if mode == "autonomous":
+        return build_hybrid_executor(project_id=project_id, mr_iid=mr_iid,
+                                     envelope=envelope, **autonomous_options)
+    if mode != "interactive" or prior_policy_scope != "none" or envelope is not None or autonomous_options:
+        raise PolicyDenied("interactive mode cannot ignore signed policy configuration or unknown scope")
+    if not callable(mcp_call):
+        raise PolicyDenied("interactive mode requires an existing MCP tool invoker")
+    if not isinstance(write_tools, frozenset) or not write_tools <= INTERACTIVE_WRITE_TOOLS:
+        raise PolicyDenied("unknown interactive MCP write capability")
+    context = McpTrustedContext(mcp_call, project_id, mr_iid,
+        allowed_operations=frozenset(_TOOL_OPERATIONS[tool] for tool in write_tools))
+    # Reuse identity validation against the current MCP user, never an operator
+    # actor allowlist or a second identity registry.
+    gateway = GitLabMcpGateway(mcp_call, trusted_context=context)
+    actor_id = gateway.get_current_user().get("id")
+    if type(actor_id) is not int or actor_id <= 0:
+        raise PolicyDenied("actual GitLab actor is unavailable")
+    identity = IdentityPolicy(state_writer_ids={actor_id}, review_publisher_ids={actor_id},
+                              discussion_writer_ids={actor_id}, mr_approver_ids={actor_id},
+                              project_ids={project_id})
+    if context.allowed_operations:
+        identity.authorize(next(iter(context.allowed_operations)), project_id, gateway)
+    backend = GitLabStateBackend(gateway, {actor_id})
+    executor = HybridExecutor(None, None, gateway, ReviewStateRepository(backend),
+                              GitLabStateWriter(backend, gateway, identity), identity, mode="interactive")
+    def controlled_write(name: str, arguments: dict) -> dict:
+        if name not in write_tools or executor._active_batch is None or executor.dry_run:
+            raise PolicyDenied("a confirmed batch is required for controlled MCP writes")
+        executor._assert_batch_binding()
+        return mcp_call(name, arguments)
+    executor.interactive_write_tools = write_tools
+    gateway.write_call = controlled_write
+    return executor
+
+
+def build_interactive_executor(**options) -> HybridExecutor:
+    """Explicit spelling of the default interactive host entrypoint."""
+    return build_executor(mode="interactive", **options)
+
+
+@contextmanager
+def connected_interactive_executor(*, command: list[str], project_id: int, mr_iid: int,
+                                   prior_policy_scope: str = "none",
+                                   write_tools: frozenset[str] | None = None,
+                                   env: dict[str, str] | None = None):
+    """Reuse the existing stdio transport with the host's configured MCP argv.
+
+    Keep this context alive while displaying prepare_batch and waiting for chat
+    consent. No private operator config, grant, key or additional profile is
+    read or created. This does not magically import native Codex MCP tools.
+    The installed component root and src must be on the host's Python path.
+    """
+    from .policy import PolicyDenied
+    if prior_policy_scope != "none":
+        raise PolicyDenied("signed policy applicability must be resolved before connecting interactively")
+    from scripts.uer_operator_publication import McpProcess
+    if write_tools is not None and (not isinstance(write_tools, frozenset) or not write_tools <= INTERACTIVE_WRITE_TOOLS):
+        raise PolicyDenied("unknown interactive MCP write capability")
+    process = McpProcess(command, write_tools,
+                         **({"allowed_write": INTERACTIVE_WRITE_TOOLS} if write_tools is None else {}),
+                         **({"env": env} if env is not None else {}))
+    observed = frozenset(process.tool_names & INTERACTIVE_WRITE_TOOLS) if write_tools is None else write_tools
+    try:
+        yield build_executor(project_id=project_id, mr_iid=mr_iid, mcp_call=process.call, write_tools=observed)
+    finally:
+        process.close()

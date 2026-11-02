@@ -1,0 +1,277 @@
+"""Interactive consent scopes share the autonomous executor's technical gates."""
+import copy
+import unittest
+
+import test_hybrid_policy as hybrid
+import test_operations as operations_fixture
+import test_follow_up_discussion as follow_up_fixture
+from test_follow_up_discussion import BODY
+from uer_hybrid import HybridExecutor, PolicyDenied
+from uer_hybrid.operator_runner import build_executor
+from uer_state import MemoryNoteBackend, ReviewStateRepository
+from uer_state.gitlab import IdentityPolicy
+
+
+class InteractiveTests(unittest.TestCase):
+    def setUp(self):
+        self.h = hybrid.HybridTests(); self.h.setUp()
+        self.e = self.interactive(self.h)
+
+    @staticmethod
+    def interactive(h, **kwargs):
+        return HybridExecutor(None, None, h.gateway, h.fixture.repo, h.fixture.writer,
+                              h.identity, mode='interactive', **kwargs)
+
+    def publication(self, selected=None):
+        plan = self.h.plan()
+        return {'action': 'publish', 'plan': plan,
+                'selected': selected or [plan['items'][0]['fingerprint']]}
+
+    def prepare(self, *operations):
+        return self.e.prepare_batch(388, 6236, list(operations))
+
+    def test_no_hmac_default_and_no_confirmation_no_public_write(self):
+        preview = self.prepare(self.publication())
+        self.assertEqual(self.e.mode, 'interactive')
+        self.assertEqual(preview['checks'][0]['status'], 'ALLOWED')
+        self.assertEqual((self.h.gateway.posts, len(self.h.fixture.repo.list_history(388, 6236).history)), (0, 1))
+        with self.assertRaises(PolicyDenied): self.e.execute_batch(preview)
+        with self.assertRaises(PolicyDenied): self.e.publish(self.h.plan(), selected=(preview['operations'][0]['selected'][0],))
+        result = self.e.execute_batch(preview, user_confirmed=True)
+        self.assertEqual(result[0][0]['status'], 'PUBLISHED')
+        with self.assertRaises(PolicyDenied): self.e.execute_batch(preview, user_confirmed=True)
+        self.assertEqual(self.h.gateway.posts, 1)
+
+    def test_changed_preview_revision_target_actor_or_state_requires_new_confirmation(self):
+        for change in ('payload', 'head', 'target', 'actor', 'state'):
+            with self.subTest(change=change):
+                self.setUp(); preview = self.prepare(self.publication())
+                if change == 'payload': preview['operations'][0]['plan']['items'][0]['body'] += ' changed'
+                if change == 'head': self.h.gateway.source['current']['mr_head_sha'] = 'f'*40
+                if change == 'target': self.h.gateway.source['target_branch'] = 'different-target'
+                if change == 'actor': self.h.gateway.get_current_user = lambda: {'id': 99, 'state': 'active', 'locked': False}
+                if change == 'state':
+                    state = copy.deepcopy(self.h.fixture.value)
+                    state.update(snapshot_id='other', review_id='other-review', iteration=2,
+                                 parent_snapshot_id=self.h.fixture.state.snapshot_id)
+                    self.h.fixture.repo.save_snapshot(state)
+                with self.assertRaises(PolicyDenied): self.e.execute_batch(preview, user_confirmed=True)
+                self.assertEqual(self.h.gateway.posts, 0)
+
+    def test_generic_policy_missing_is_valid_but_invalid_fails_closed(self):
+        for status in ('missing', 'invalid', 'unavailable', 'incompatible'):
+            with self.subTest(status=status):
+                self.setUp()
+                self.h.fixture.value['reviewer']['policy_status'] = status
+                self.h.fixture.repo = ReviewStateRepository(MemoryNoteBackend())
+                self.h.fixture.state = self.h.fixture.repo.save_snapshot(self.h.fixture.value)
+                from test_publication import Writer
+                self.h.fixture.writer = Writer(self.h.fixture.repo); self.e = self.interactive(self.h)
+                if status == 'missing':
+                    self.assertEqual(self.e.execute_batch(self.prepare(self.publication()), user_confirmed=True)[0][0]['status'], 'PUBLISHED')
+                else:
+                    with self.assertRaises(PolicyDenied): self.prepare(self.publication())
+
+    def test_unknown_prior_policy_or_supplied_envelope_never_becomes_interactive_permission(self):
+        for scope in ('applicable', 'unknown'):
+            with self.assertRaises(PolicyDenied): self.interactive(self.h, prior_policy_scope=scope)
+        with self.assertRaises(PolicyDenied):
+            HybridExecutor(self.h.authority, hybrid.signed(self.h.policy), self.h.gateway,
+                           self.h.fixture.repo, self.h.fixture.writer, self.h.identity, mode='interactive')
+        self.h.policy['actions']['publish_required_finding'] = 'disabled'
+        with self.assertRaises(PolicyDenied): self.h.executor().publish(self.h.plan(), selected=(self.h.plan()['items'][0]['fingerprint'],))
+        self.assertEqual(self.h.executor().mode, 'autonomous')
+        with self.assertRaises(PolicyDenied): self.h.executor().prepare_batch(388, 6236, [self.publication()])
+
+    def test_unknown_post_recovery_and_duplicate_reuse_existing_publisher(self):
+        operation = self.publication(); self.h.gateway.unknown = True
+        result = self.e.execute_batch(self.prepare(operation), user_confirmed=True)
+        self.assertEqual(result[0][0]['status'], 'UNKNOWN_POST_OUTCOME')
+        self.h.gateway.unknown = False
+        self.assertEqual(self.e.execute_batch(self.prepare(operation), user_confirmed=True)[0][0]['status'], 'RECOVERED')
+        self.assertEqual(self.e.execute_batch(self.prepare(operation), user_confirmed=True)[0][0]['status'], 'ALREADY_PUBLISHED')
+        self.assertEqual(self.h.gateway.posts, 1)
+
+    def test_partial_batch_publication_recovers_without_reposting(self):
+        plan = self.h.fixture.plan([self.h.fixture.proposal(), self.h.fixture.proposal('F-0002', line=3)])
+        operation = {'action': 'publish', 'plan': plan, 'selected': [item['fingerprint'] for item in plan['items']]}
+        self.h.gateway.fail_second = True
+        result = self.e.execute_batch(self.prepare(operation), user_confirmed=True)[0]
+        self.assertEqual([item['status'] for item in result], ['PUBLISHED', 'UNKNOWN_POST_OUTCOME'])
+        self.assertEqual(self.h.gateway.posts, 2)
+        retry = self.e.execute_batch(self.prepare(operation), user_confirmed=True)[0]
+        self.assertEqual([item['status'] for item in retry], ['ALREADY_PUBLISHED', 'UNKNOWN_POST_OUTCOME'])
+        self.assertEqual(self.h.gateway.posts, 2)
+
+    def test_stale_state_is_blocked_in_preview(self):
+        operation = self.publication()
+        self.h.gateway.source['current']['mr_head_sha'] = 'f'*40
+        with self.assertRaises(PolicyDenied): self.prepare(operation)
+        self.assertEqual(self.h.gateway.posts, 0)
+
+    def test_state_save_then_publication_preview_has_no_write(self):
+        state = copy.deepcopy(self.h.fixture.value)
+        state.update(snapshot_id='new-review', review_id='new-review-id', iteration=2,
+                     parent_snapshot_id=self.h.fixture.state.snapshot_id)
+        from uer_publication import PublicationPlanner
+        from test_publication import PATCH
+        plan = PublicationPlanner().plan(self.h.fixture.repo.validate_snapshot(state), self.h.gateway.source,
+            {('resources/agro/app/A.vue', 'resources/agro/app/A.vue'): PATCH}, [self.h.fixture.proposal()])
+        preview = self.prepare({'action': 'save_review_state', 'state': state},
+                               {'action': 'publish', 'plan': plan, 'selected': [plan['items'][0]['fingerprint']]})
+        self.assertEqual(len(self.h.fixture.repo.list_history(388, 6236).history), 1)
+        self.assertEqual(preview['checks'][1]['status'], 'CONDITIONAL')
+        self.assertEqual(self.e.execute_batch(preview, user_confirmed=True)[1][0]['status'], 'PUBLISHED')
+
+
+class InteractiveLifecycleTests(unittest.TestCase):
+    def test_fixed_verified_reply_and_resolve_one_confirmed_batch(self):
+        h, _ = follow_up_fixture.FollowUpTests().fixture(); e = InteractiveTests.interactive(h)
+        operations = [{'action': action, 'finding_id': 'F-0001', 'body': BODY}
+                      for action in ('reply_to_discussion', 'resolve_discussion')]
+        preview = e.prepare_batch(388, 6249, operations)
+        self.assertEqual([check['status'] for check in preview['checks']], ['ALLOWED', 'CONDITIONAL'])
+        self.assertEqual((h.gateway.replies, h.gateway.resolutions), (0, 0))
+        self.assertEqual([item['status'] for item in e.execute_batch(preview, user_confirmed=True)], ['REPLIED', 'RESOLVED'])
+        self.assertEqual((h.gateway.replies, h.gateway.resolutions), (1, 1))
+
+    def approval(self):
+        h = operations_fixture.OperationsTests(); h.setUp(); h.approval()
+        return h, InteractiveTests.interactive(h)
+
+    def test_approval_is_a_separate_singleton_and_reads_back_actual_sha(self):
+        h, e = self.approval()
+        with self.assertRaises(PolicyDenied): e.prepare_batch(388, 6236, [{'action': 'approve_mr'}, {'action': 'approve_mr'}])
+        preview = e.prepare_batch(388, 6236, [{'action': 'approve_mr'}])
+        self.assertEqual(h.gateway.approvals, 0)
+        with self.assertRaises(PolicyDenied): e.execute_batch(preview)
+        result = e.execute_batch(preview, user_confirmed=True)[0]
+        self.assertEqual(result['status'], 'EXECUTED_VERIFIED')
+        self.assertEqual(result['head_sha'], h.gateway.source['current']['mr_head_sha'])
+        self.assertEqual(h.gateway.approvals, 1)
+
+    def test_current_sha_incomplete_gates_draft_and_pipeline_remain_required(self):
+        for field, value in [('draft', True), ('pipeline', None), ('constraints_verified', False)]:
+            with self.subTest(field=field):
+                h, e = self.approval(); h.gateway.quality[field] = value
+                with self.assertRaises(PolicyDenied): e.prepare_batch(388, 6236, [{'action': 'approve_mr'}])
+                self.assertEqual(h.gateway.approvals, 0)
+        h, e = self.approval(); preview = e.prepare_batch(388, 6236, [{'action': 'approve_mr'}])
+        h.gateway.source['current']['mr_head_sha'] = 'f'*40
+        with self.assertRaises(PolicyDenied): e.execute_batch(preview, user_confirmed=True)
+        self.assertEqual(h.gateway.approvals, 0)
+
+
+class InteractiveFactoryTests(unittest.TestCase):
+    def test_default_factory_uses_single_mcp_and_actual_actor_without_hmac(self):
+        from datetime import datetime, timezone
+        h = hybrid.HybridTests(); h.setUp()
+        calls = []
+        def mcp(name, args):
+            calls.append(name)
+            if name == 'get_gitlab_write_context':
+                import json
+                return {'content': [{'type': 'text', 'text': json.dumps({'source': 'gitlab-api', 'checked_at': datetime.now(timezone.utc).isoformat(),
+                        'project_id': 388, 'mr_iid': 6236, 'user': h.gateway.get_current_user(),
+                        'membership': h.gateway.get_project_membership(388, 83),
+                        'revision': h.gateway.get_mr_snapshot(388, 6236)})}]}
+            raise AssertionError(name)
+        executor = build_executor(project_id=388, mr_iid=6236, mcp_call=mcp)
+        self.assertEqual(executor.mode, 'interactive')
+        self.assertIsNone(executor.authority)
+        self.assertEqual(executor.identity_policy.state_writer_ids, {83})
+        self.assertTrue(calls)
+        with self.assertRaises(PolicyDenied): build_executor(project_id=388, mr_iid=6236, mcp_call=mcp, mode='unknown')
+
+
+class ConnectedInteractiveTests(unittest.TestCase):
+    def test_one_real_stdio_session_prepares_and_publishes_with_state_readback(self):
+        import sys
+        from pathlib import Path
+        from uer_hybrid.operator_runner import connected_interactive_executor
+        command = [sys.executable, '-u', str(Path(__file__).parent / 'fixtures/interactive_mcp_server.py')]
+        h = hybrid.HybridTests(); h.setUp(); plan = h.plan()
+        operation = {'action': 'publish', 'plan': plan, 'selected': [plan['items'][0]['fingerprint']]}
+        with connected_interactive_executor(command=command, project_id=388, mr_iid=6236) as executor:
+            preview = executor.prepare_batch(388, 6236, [operation])
+            self.assertEqual(len(executor.repository.list_history(388, 6236).history), 1)
+            with self.assertRaises(PolicyDenied): executor.execute_batch(preview)
+            self.assertEqual(executor.execute_batch(preview, user_confirmed=True)[0][0]['status'], 'PUBLISHED')
+            self.assertEqual(len(executor.repository.list_history(388, 6236).history), 3)
+            self.assertEqual(executor.execute_batch(executor.prepare_batch(388, 6236, [operation]), user_confirmed=True)[0][0]['status'], 'ALREADY_PUBLISHED')
+
+
+class InteractiveBoundaryTests(unittest.TestCase):
+    setUp = InteractiveTests.setUp
+    interactive = staticmethod(InteractiveTests.interactive)
+    publication = InteractiveTests.publication
+    prepare = InteractiveTests.prepare
+    def test_signed_policy_injected_after_preview_blocks_without_fallback(self):
+        preview = self.prepare(self.publication())
+        self.e.envelope = hybrid.signed(self.h.policy)
+        with self.assertRaises(PolicyDenied): self.e.execute_batch(preview, user_confirmed=True)
+        self.assertEqual(self.h.gateway.posts, 0)
+        self.assertEqual(self.e.mode, 'interactive')
+
+    def test_all_revision_coordinates_are_bound_to_confirmation(self):
+        for field, location, replacement in (
+                ('target_head_sha', 'current', 'f'*40), ('base_sha', 'diff_version', 'f'*40),
+                ('target_sha', 'diff_version', 'f'*40), ('id', 'diff_version', 999)):
+            with self.subTest(field=field):
+                self.setUp(); preview = self.prepare(self.publication())
+                self.h.gateway.source[location][field] = replacement
+                with self.assertRaises(PolicyDenied): self.e.execute_batch(preview, user_confirmed=True)
+                self.assertEqual(self.h.gateway.posts, 0)
+
+    def test_foreign_state_after_own_persist_is_not_accepted_as_batch_progress(self):
+        def concurrent_state():
+            self.h.fixture.writer.after_persist = None
+            latest = self.h.fixture.repo.list_history(388, 6236).latest
+            foreign = copy.deepcopy(latest.value)
+            foreign.update(snapshot_id='concurrent', review_id='concurrent-review',
+                           iteration=latest.iteration+1, parent_snapshot_id=latest.snapshot_id)
+            self.h.fixture.repo.save_snapshot(foreign)
+        self.h.fixture.writer.after_persist = concurrent_state
+        result = self.e.execute_batch(self.prepare(self.publication()), user_confirmed=True)
+        self.assertEqual(result[0][0]['status'], 'FAILED')
+        self.assertEqual(self.h.gateway.posts, 0)
+        self.assertEqual(self.h.fixture.repo.list_history(388, 6236).latest.snapshot_id, 'concurrent')
+
+    def test_missing_reply_is_never_allowed_as_a_standalone_resolution(self):
+        h, _ = follow_up_fixture.FollowUpTests().fixture(); e = self.interactive(h)
+        with self.assertRaises(PolicyDenied):
+            e.prepare_batch(388, 6249, [{'action': 'resolve_discussion', 'finding_id': 'F-0001', 'body': BODY}])
+        self.assertEqual((h.gateway.replies, h.gateway.resolutions), (0, 0))
+
+    def test_new_developer_reply_after_preview_blocks_the_confirmed_batch(self):
+        h, _ = follow_up_fixture.FollowUpTests().fixture(); e = self.interactive(h)
+        preview = e.prepare_batch(388, 6249, [{'action': 'reply_to_discussion', 'finding_id': 'F-0001', 'body': BODY}])
+        h.gateway.discussions[0]['notes'].append({'id': 1234, 'body': 'new evidence', 'author': {'id': 7}})
+        with self.assertRaises(PolicyDenied): e.execute_batch(preview, user_confirmed=True)
+        self.assertEqual(h.gateway.replies, 0)
+
+    def test_explicit_autonomous_factory_preserves_signed_scope_and_denials(self):
+        executor = build_executor(mode='autonomous', project_id=388, mr_iid=6236,
+            envelope=hybrid.signed(self.h.policy), verification_key=hybrid.KEY, actor_id=83,
+            read_call=lambda *args: {}, state_write_call=lambda *args: {}, publisher_write_call=lambda *args: {})
+        self.assertEqual(executor.mode, 'autonomous')
+        with self.assertRaises(PolicyDenied):
+            executor._require('publish_required_finding', 388, 6236, self.h.gateway.source['target_branch'])
+        self.assertEqual(executor.mode, 'autonomous')
+        with self.assertRaises(PolicyDenied):
+            executor.prepare_batch(388, 6236, [self.publication()])
+
+
+class GenericCoverageTests(unittest.TestCase):
+    def test_generic_publication_requires_complete_coverage(self):
+        h = hybrid.HybridTests(); h.setUp()
+        h.fixture.value['reviewer']['policy_status'] = 'missing'
+        h.fixture.value['coverage']['checks_not_performed'] = ['required contract test']
+        h.fixture.repo = ReviewStateRepository(MemoryNoteBackend())
+        h.fixture.state = h.fixture.repo.save_snapshot(h.fixture.value)
+        from test_publication import Writer
+        h.fixture.writer = Writer(h.fixture.repo)
+        e = InteractiveTests.interactive(h); plan = h.plan()
+        with self.assertRaises(PolicyDenied):
+            e.prepare_batch(388, 6236, [{'action': 'publish', 'plan': plan, 'selected': [plan['items'][0]['fingerprint']]}])
+        self.assertEqual(h.gateway.posts, 0)

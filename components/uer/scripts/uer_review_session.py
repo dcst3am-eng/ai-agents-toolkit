@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Internal parent transport for a chat-confirmed batch over existing stdio MCP.
+
+The parent, not the user/reviewer, drives this session. It is not an approval
+source: user_confirmed records the parent's assertion of actual chat consent.
+No operator key/config/grant is loaded or generated.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import tomllib
+
+COMPONENT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(COMPONENT), str(COMPONENT / "src")]
+
+from uer_hybrid.operator_runner import connected_interactive_executor  # noqa: E402
+from uer_hybrid.policy import PolicyDenied  # noqa: E402
+from uer_state.gitlab import PersistResult  # noqa: E402
+
+MAX_MESSAGE_BYTES = 4_000_000
+
+
+def load_stdio_server(path: Path, name: str) -> tuple[list[str], dict[str, str]]:
+    """Read only the already configured server; never print its environment."""
+    config = tomllib.loads(path.read_text())
+    server = config.get("mcp_servers", {}).get(name)
+    if (not isinstance(server, dict) or server.get("enabled", True) is not True or
+            "url" in server or "cwd" in server):
+        raise ValueError("an enabled stdio MCP server without a separate cwd is required")
+    command, args = server.get("command"), server.get("args", [])
+    values, names = server.get("env", {}), server.get("env_vars", [])
+    if (not isinstance(command, str) or not command or not isinstance(args, list) or
+            not all(isinstance(arg, str) and arg for arg in args) or
+            not isinstance(values, dict) or
+            not all(isinstance(k, str) and isinstance(v, str) for k, v in values.items()) or
+            not isinstance(names, list) or not all(isinstance(k, str) for k in names)):
+        raise ValueError("invalid configured stdio MCP command/environment")
+    # Match subprocess inheritance and configured per-server overrides. Secrets
+    # remain in process environment or existing mounts, never in output/argv.
+    env = os.environ.copy()
+    env.update({name: os.environ[name] for name in names if name in os.environ})
+    env.update(values)
+    return [command, *args], env
+
+
+def _result_json(value):
+    if isinstance(value, PersistResult):
+        return {"state": {"value": value.state.value}, "note_id": value.note_id,
+                "current": value.current}
+    raise TypeError("unsupported workflow result")
+
+
+def respond(value: dict) -> None:
+    print(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=_result_json), flush=True)
+
+
+def serve(executor, project_id: int, mr_iid: int) -> None:
+    while True:
+        raw = sys.stdin.buffer.readline(MAX_MESSAGE_BYTES + 1)
+        if not raw:
+            return
+        if len(raw) > MAX_MESSAGE_BYTES:
+            respond({"error": {"code": "MESSAGE_TOO_LARGE"}})
+            return
+        try:
+            request = json.loads(raw)
+            if not isinstance(request, dict):
+                raise ValueError("object required")
+            method = request.get("method")
+            if method == "prepare" and set(request) == {"method", "operations"}:
+                result = executor.prepare_batch(project_id, mr_iid, request["operations"])
+            elif method == "execute" and {"method", "preview"} <= set(request) <= {"method", "preview", "user_confirmed"}:
+                result = executor.execute_batch(request["preview"], user_confirmed=request.get("user_confirmed", False))
+            elif method == "close" and set(request) == {"method"}:
+                respond({"result": "closed"})
+                return
+            else:
+                raise ValueError("unsupported session message")
+            respond({"result": result})
+        except (PolicyDenied, ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
+            # Arbitrary tool errors/payloads may contain sensitive text. Detailed
+            # technical checks are in the bounded preview, not raw exceptions.
+            respond({"error": {"code": type(exc).__name__,
+                       "message": "Request refused or verification inconclusive; reconcile and refresh the bounded preview."}})
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mcp-server", required=True)
+    parser.add_argument("--codex-config", type=Path,
+                        default=Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml")
+    parser.add_argument("--project-id", type=int, required=True)
+    parser.add_argument("--mr-iid", type=int, required=True)
+    parser.add_argument("--prior-policy-scope", choices=("none", "applicable", "unknown"), default="none")
+    args = parser.parse_args()
+    try:
+        if args.prior_policy_scope != "none":
+            raise PolicyDenied("prior signed policy applicability must be resolved")
+        command, env = load_stdio_server(args.codex_config, args.mcp_server)
+        with connected_interactive_executor(command=command, env=env,
+                project_id=args.project_id, mr_iid=args.mr_iid,
+                prior_policy_scope=args.prior_policy_scope) as executor:
+            serve(executor, args.project_id, args.mr_iid)
+    except (PolicyDenied, ValueError, TypeError, KeyError, OSError, RuntimeError):
+        respond({"error": {"code": "SESSION_UNAVAILABLE",
+                           "message": "Verify existing stdio MCP configuration, controlled tools and trusted workflow scope."}})
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

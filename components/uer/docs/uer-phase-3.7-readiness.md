@@ -1,5 +1,7 @@
 # UER Phase 3.7 — Security remediation, CE compatibility and E2E readiness
 
+> Architecture v2: основной сценарий — [Interactive Workflow](uer-interactive-workflow.md). Этот документ сохраняет предыдущий Signed Policy / operator workflow и исторические evidence для [Optional Autonomous Mode](uer-autonomous-mode.md); его криптографические prerequisites не обязательны в интерактивном режиме. Действующие signed contracts и запреты сохраняются.
+
 Дата: 02.11.2026. **Общий Phase 3: BLOCKED**, пока разрешённый live write E2E не выполнен и не подтверждён. Новые remote writes и переключение active MCP этим отчётом не разрешаются.
 
 ## Инцидент и устранение причины

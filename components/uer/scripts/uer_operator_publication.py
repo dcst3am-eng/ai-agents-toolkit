@@ -60,13 +60,14 @@ ALLOWED_READ_TOOLS = READ_TOOLS | frozenset({
 
 
 class McpProcess:
-    def __init__(self, command: list[str], expected_write: str | frozenset[str] | None) -> None:
+    def __init__(self, command: list[str], expected_write: str | frozenset[str] | None, *,
+                 allowed_write: frozenset[str] | None = None, env: dict[str, str] | None = None) -> None:
         if not command or not all(isinstance(arg, str) and arg for arg in command):
             raise ValueError("MCP command must be a nonempty argv array")
         if any("GITLAB_TOKEN=" in arg or "MCP_AUTH_TOKEN=" in arg for arg in command):
             raise ValueError("tokens must be supplied through private Docker secrets, not argv")
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=None, start_new_session=True)
+                                        stderr=None, start_new_session=True, env=env)
         self.buffer = b""
         self.next_id = 1
         try:
@@ -77,8 +78,14 @@ class McpProcess:
             names = {tool["name"] for tool in listing["tools"]}
             expected = (expected_write if isinstance(expected_write, frozenset)
                         else ({expected_write} if expected_write else set()))
-            if not expected <= WRITE_TOOLS or not READ_TOOLS <= names or (names & WRITE_TOOLS) != expected or not names <= ALLOWED_READ_TOOLS | expected:
+            actual = names & WRITE_TOOLS
+            permitted = expected if allowed_write is None else allowed_write
+            if (not permitted <= WRITE_TOOLS or not expected <= permitted or
+                    not READ_TOOLS <= names or not expected <= actual or not actual <= permitted or
+                    (allowed_write is None and actual != expected) or
+                    not names <= ALLOWED_READ_TOOLS | permitted):
                 raise ValueError("MCP capability profile does not match the isolated runner role")
+            self.tool_names = frozenset(names)
         except Exception:
             self.close()
             raise
@@ -123,6 +130,9 @@ class McpProcess:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+        for stream in (self.process.stdin, self.process.stdout):
+            if stream is not None:
+                stream.close()
 
 
 def _confirm(plan: dict, selected: tuple[str, ...], action: str) -> None:

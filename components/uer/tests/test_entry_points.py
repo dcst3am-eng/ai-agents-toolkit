@@ -21,7 +21,7 @@ class EntryPointTests(unittest.TestCase):
             shutil.copytree(COMPONENT / "contracts", checkout / "contracts")
             env = os.environ.copy()
             env.pop("PYTHONPATH", None)
-            for name in ("uer_hybrid_operator.py", "uer_operator_publication.py", "uer_sign_hybrid_policy.py"):
+            for name in ("uer_hybrid_operator.py", "uer_operator_publication.py", "uer_sign_hybrid_policy.py", "uer_review_session.py"):
                 with self.subTest(name=name):
                     result = subprocess.run(
                         [sys.executable, str(checkout / "scripts" / name), "--help"],

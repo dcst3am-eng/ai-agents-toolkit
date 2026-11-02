@@ -272,7 +272,7 @@ class ControlledPublisher:
         self.policy = policy
         self.approval_verifier = approval_verifier
 
-    def _append_event(self, value: dict, current: ReviewState, record: dict, *, kind: str) -> None:
+    def _append_event(self, value: dict, current: ReviewState, record: dict, *, kind: str) -> dict:
         value["parent_snapshot_id"] = current.snapshot_id
         value["iteration"] += 1
         value["snapshot_kind"] = "publication"
@@ -280,8 +280,9 @@ class ControlledPublisher:
         value["review_id"] = "publication-" + event_id
         value["snapshot_id"] = "publication-" + event_id
         self.state_writer.persist(value, action="persist_review_state")
+        return value
 
-    def _attempt(self, plan: dict, item: dict, approval_reference: str) -> None:
+    def _attempt(self, plan: dict, item: dict, approval_reference: str) -> dict:
         history = self.repository.list_history(plan["project_id"], plan["mr_iid"])
         if history.status != "READY" or not history.latest:
             raise PublicationError("review state history unavailable before POST")
@@ -293,15 +294,15 @@ class ControlledPublisher:
                   "approval_reference": approval_reference}
         value = copy.deepcopy(current.value)
         value.setdefault("publication_attempts", []).append(record)
-        self._append_event(value, current, record, kind="attempt")
+        return self._append_event(value, current, record, kind="attempt")
 
-    def _record(self, plan: dict, item: dict, discussion: dict, note: dict, approval_reference: str) -> None:
+    def _record(self, plan: dict, item: dict, discussion: dict, note: dict, approval_reference: str) -> dict | None:
         history = self.repository.list_history(plan["project_id"], plan["mr_iid"])
         if history.status != "READY" or not history.latest:
             raise PublicationError("review state history unavailable after POST")
         current = history.latest
         if any(record["finding_id"] == item["finding_id"] for record in current.value.get("publication_records", [])):
-            return
+            return None
         value = copy.deepcopy(current.value)
         record = {"source_review_id": plan["review_id"], "source_snapshot_id": plan["review_state_id"],
                   "finding_id": item["finding_id"], "fingerprint": item["fingerprint"],
@@ -311,10 +312,11 @@ class ControlledPublisher:
         for finding in value["findings"]:
             if finding["id"] == item["finding_id"]:
                 finding["discussion_id"] = discussion["id"]
-        self._append_event(value, current, record, kind="verified")
+        return self._append_event(value, current, record, kind="verified")
 
     def publish(self, plan: dict, *, selected_fingerprints: tuple[str, ...],
-                approval_reference: str, action: str) -> list[dict]:
+                approval_reference: str, action: str, dry_run: bool = False,
+                before_write=None, after_state_write=None) -> list[dict]:
         validate_plan(plan)
         if action != "publish_inline_discussions" or not approval_reference:
             raise ApprovalRequired("explicit publication action and approval reference required")
@@ -396,7 +398,14 @@ class ControlledPublisher:
                     if any(a["fingerprint"] == item["fingerprint"] for a in history.latest.value.get("publication_attempts", [])):
                         results.append({"finding_id": item["finding_id"], "status": "UNKNOWN_POST_OUTCOME"})
                         break
-                    self._attempt(plan, item, audit_reference)
+                    if dry_run:
+                        results.append({"finding_id": item["finding_id"], "status": "ALLOWED"})
+                        continue
+                    if before_write is not None:
+                        before_write()
+                    appended = self._attempt(plan, item, audit_reference)
+                    if after_state_write is not None:
+                        after_state_write(appended)
                     latest_context = self.gateway.get_review_context(plan["project_id"], plan["mr_iid"])
                     if not _context_matches(latest_context, plan["project_id"], plan["mr_iid"], plan["git_snapshot"]):
                         results.append({"finding_id": item["finding_id"], "status": "STALE_REVIEW"})
@@ -414,6 +423,8 @@ class ControlledPublisher:
                         position["new_line"] = item["new_line"]
                     body = item["body"] + "\n\n" + MARKER.format(item["fingerprint"])
                     try:
+                        if before_write is not None:
+                            before_write()
                         post_started = True
                         created = self.gateway.create_inline_discussion(plan["project_id"], plan["mr_iid"], body,
                                                                         position, plan["git_snapshot"])
@@ -443,7 +454,12 @@ class ControlledPublisher:
                     results.append({"finding_id": item["finding_id"], "status": "PUBLISHED_STALE_REVIEW",
                                     "discussion_id": discussion["id"], "note_id": notes[0]["id"]})
                     break
-                self._record(plan, item, discussion, notes[0], audit_reference)
+                if not dry_run:
+                    if before_write is not None:
+                        before_write()
+                    appended = self._record(plan, item, discussion, notes[0], audit_reference)
+                    if after_state_write is not None and appended is not None:
+                        after_state_write(appended)
                 results.append({"finding_id": item["finding_id"], "status": "RECOVERED" if recovered else "PUBLISHED",
                                 "discussion_id": discussion["id"], "note_id": notes[0]["id"]})
             except Exception as exc:

@@ -1,6 +1,8 @@
-"""Narrow, fail-closed parent workflow for policy-authorized GitLab writes."""
+"""Shared technical gates for interactive and signed autonomous GitLab writes."""
 
 import hashlib
+import copy
+import uuid
 from datetime import datetime
 
 from uer_resolution.service import prepare_follow_up_reply
@@ -15,7 +17,7 @@ from uer_state.validation import RESOLUTION_VALIDATOR, SENSITIVE, canonical_byte
 from .policy import PolicyAuthority, PolicyDenied
 
 
-class _AutomaticPlanVerifier:
+class _BoundPlanVerifier:
     def __init__(self, digest: str, selected: tuple[str, ...], reference: str) -> None:
         self.digest, self.selected, self.reference = digest, selected, reference
 
@@ -61,10 +63,23 @@ def _technical_bodies(record: dict) -> set[str]:
 
 
 class HybridExecutor:
-    """Construct only in a host process with a protected policy verification key."""
+    """Parent-owned workflow. Legacy construction remains explicitly autonomous.
 
-    def __init__(self, authority: PolicyAuthority, envelope: dict | None, gateway: object,
-                 repository: object, state_writer: object, identity_policy: object) -> None:
+    Interactive confirmation is a parent assertion of real chat consent, not a
+    cryptographic grant or an authorization from GitLab content.
+    """
+
+    def __init__(self, authority: PolicyAuthority | None, envelope: dict | None, gateway: object,
+                 repository: object, state_writer: object, identity_policy: object, *,
+                 mode: str = "autonomous", prior_policy_scope: str = "none") -> None:
+        if mode not in {"interactive", "autonomous"}:
+            raise PolicyDenied("unknown workflow mode")
+        if mode == "interactive" and (envelope is not None or authority is not None or prior_policy_scope != "none"):
+            raise PolicyDenied("signed policy scope must be resolved before interactive execution")
+        self._mode = mode
+        self._prepared_batch = None
+        self._active_batch = None
+        self._expected_batch_state = None
         self.authority = authority
         self.envelope = envelope
         self.gateway = gateway
@@ -75,8 +90,27 @@ class HybridExecutor:
         self.dry_run = False
         self.before_operation_write = None
         self.expected_state_id = None
+        self.interactive_write_tools = None
 
     def _require(self, action: str, project_id: int, mr_iid: int, target: str) -> str:
+        if self.mode == "interactive":
+            if self.envelope is not None or self.policy_source is not None:
+                raise PolicyDenied("interactive execution cannot ignore a supplied signed policy")
+            batch = self._active_batch
+            if batch is None or (project_id, mr_iid, target) != (batch["project_id"], batch["mr_iid"], batch["target_branch"]):
+                raise PolicyDenied("an active confirmed interactive batch is required")
+            needed_tool = {"save_review_state": "create_mr_internal_note",
+                           "publish_required_finding": "create_mr_inline_discussion",
+                           "publish_recommendation": "create_mr_inline_discussion",
+                           "reply_to_discussion": "create_mr_discussion_reply",
+                           "resolve_discussion": "resolve_mr_discussion",
+                           "approve_mr": "approve_mr_revision_checked"}.get(action)
+            if self.interactive_write_tools is not None and needed_tool not in self.interactive_write_tools:
+                raise PolicyDenied("required controlled MCP capability is unavailable")
+            if action == "approve_mr" and (project_id, mr_iid) == (388, 6249):
+                raise PolicyDenied("test MR 388!6249 cannot be approved")
+            self._assert_batch_binding()
+            return "interactive-" + batch["batch_id"]
         if self.policy_source is not None:
             self.envelope = self.policy_source()
         return self.authority.require_automatic(self.envelope, action, project_id, mr_iid, target)
@@ -94,6 +128,13 @@ class HybridExecutor:
         self._require("save_review_state", *state.mr, context["target_branch"])
         if not _revision_matches(self.gateway.get_mr_snapshot(*state.mr), state.value["git_snapshot"]):
             raise PolicyDenied("review state is stale")
+        history = self.repository.list_history(*state.mr)
+        if history.status == "INCONCLUSIVE" or history.duplicate_note_ids:
+            raise PolicyDenied("trusted unique Review State history is required")
+        self.identity_policy.authorize("state_writer", state.mr[0], self.gateway)
+        if self.dry_run:
+            return {"status": "ALLOWED", "snapshot_id": state.snapshot_id}
+        self._require("save_review_state", *state.mr, context["target_branch"])
         return self.state_writer.persist(state.value, action="persist_review_state")
 
     def publish(self, plan: dict, *, selected: tuple[str, ...]) -> list[dict]:
@@ -110,7 +151,7 @@ class HybridExecutor:
             raise PolicyDenied("publication plan has no trusted source state")
         review = source.value
         if (review["reviewer"]["review_mode"] != "git_snapshot" or
-                review["reviewer"]["policy_status"] != "valid" or
+                not self._project_policy_ready(review) or
                 review["coverage"]["gaps"] or review["coverage"]["limitations"] or
                 review["verdict"]["engineering"] == "Inconclusive"):
             raise PolicyDenied("Evidence Validation or project coverage is incomplete")
@@ -155,9 +196,12 @@ class HybridExecutor:
         reference = references.pop()
         publisher = ControlledPublisher(self.gateway, self.repository, self.state_writer,
                                         self.identity_policy,
-                                        _AutomaticPlanVerifier(plan["plan_digest"], selected, reference))
+                                        _BoundPlanVerifier(plan["plan_digest"], selected, reference))
         return publisher.publish(plan, selected_fingerprints=selected,
-                                 approval_reference=reference, action="publish_inline_discussions")
+                                 approval_reference=reference, action="publish_inline_discussions",
+                                 dry_run=self.dry_run,
+                                 before_write=(lambda: self._require("save_review_state", plan["project_id"], plan["mr_iid"], context["target_branch"])) if self.mode == "interactive" else None,
+                                 after_state_write=self._accept_publication_state if self.mode == "interactive" else None)
 
     def _resolution(self, record_id: str, project_id: int, mr_iid: int):
         history = self.repository.list_history(project_id, mr_iid)
@@ -212,8 +256,7 @@ class HybridExecutor:
             if matches[0].get("body") not in _technical_bodies(record) or matches[0].get("author", {}).get("id") != actor:
                 raise PolicyDenied("technical response marker is not trusted")
             return {"status": "ALREADY_REPLIED", "note_id": matches[0]["id"]}
-        policy = self.authority.verify(self.envelope)
-        body = render_resolution(record, comment_language(project_id, policy.get("comment_language")))
+        body = self._resolution_body(record, project_id)
         if len(body) > 4096 or SENSITIVE.search(body):
             raise PolicyDenied("technical reply content is unsafe")
         digest = self._prepare_discussion_write("reply_to_discussion", state, context, discussion, actor, reference)
@@ -387,8 +430,7 @@ class HybridExecutor:
                 not isinstance(quality.get("draft"), bool)):
             raise PolicyDenied("GitLab approval context is incomplete")
         git = state["git_snapshot"]
-        policy = self.authority.verify(self.envelope)
-        gates = policy.get("approval_gates", {"allow_draft": False, "require_pipeline": True})
+        gates = self._approval_gates()
         if (not isinstance(quality, dict) or quality.get("source") != "gitlab-api" or
                 quality.get("project_id") != state["project_id"] or quality.get("mr_iid") != state["mr_iid"] or
                 quality.get("head_sha") != git["head_sha"] or
@@ -455,7 +497,7 @@ class HybridExecutor:
         git = state["git_snapshot"]
         if (not _revision_matches(self.gateway.get_mr_snapshot(project_id, mr_iid), git) or
                 state["reviewer"]["review_mode"] != "git_snapshot" or
-                state["reviewer"]["policy_status"] != "valid" or
+                not self._project_policy_ready(state) or
                 state["verdict"]["engineering"] != "Pass" or
                 state["verdict"]["unconfirmed_areas"] or
                 any(state["coverage"][key] for key in ("gaps", "limitations", "checks_not_performed")) or
@@ -495,3 +537,232 @@ class HybridExecutor:
         except (OSError, ValueError, RuntimeError) as exc:
             raise UnknownWriteOutcome("approval read-after-write is inconclusive; reconcile before retry") from exc
         return {"status": "EXECUTED_VERIFIED", "approved_by_user_id": actor, "head_sha": git["head_sha"]}
+
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    def _project_policy_ready(self, state: dict) -> bool:
+        status = state["reviewer"]["policy_status"]
+        if status == "missing" and self.mode == "interactive":
+            return not any(state["coverage"][key] for key in ("gaps", "limitations", "checks_not_performed"))
+        return status == "valid"
+
+    def _approval_gates(self) -> dict:
+        if self.mode == "interactive":
+            return {"allow_draft": False, "require_pipeline": True}
+        return self.authority.verify(self.envelope).get("approval_gates", {"allow_draft": False, "require_pipeline": True})
+
+    def _resolution_body(self, record: dict, project_id: int) -> str:
+        language = None if self.mode == "interactive" else self.authority.verify(self.envelope).get("comment_language")
+        return render_resolution(record, comment_language(project_id, language))
+
+    def _accept_publication_state(self, state: dict) -> None:
+        self._expected_batch_state = self._state_binding(state)
+        self._assert_batch_binding()
+
+    @staticmethod
+    def _state_binding(state: dict | None) -> dict:
+        return {"snapshot_id": state["snapshot_id"] if state else None,
+                "sha256": hashlib.sha256(canonical_bytes(state)).hexdigest()}
+
+    def _batch_state(self, project_id: int, mr_iid: int) -> dict:
+        history = self.repository.list_history(project_id, mr_iid)
+        if history.status == "INCONCLUSIVE" or history.duplicate_note_ids:
+            raise PolicyDenied("trusted unique Review State history is required")
+        state = history.latest.value if history.latest else None
+        return self._state_binding(state)
+
+    def _assert_batch_binding(self) -> None:
+        batch = self._active_batch
+        if batch is None:
+            raise PolicyDenied("an active confirmed interactive batch is required")
+        project_id, mr_iid = batch["project_id"], batch["mr_iid"]
+        context = self._context(project_id, mr_iid)
+        if (context["target_branch"] != batch["target_branch"] or
+                canonical_bytes(self.gateway.get_mr_snapshot(project_id, mr_iid)) != canonical_bytes(batch["revision"]) or
+                self.gateway.get_current_user() != batch["actor"] or
+                self._batch_state(project_id, mr_iid) != self._expected_batch_state):
+            raise PolicyDenied("interactive batch revision, target, actor or Review State changed")
+
+    @staticmethod
+    def _normalize_operations(project_id: int, mr_iid: int, operations: list[dict]) -> list[dict]:
+        if not isinstance(operations, list) or not operations or len(operations) > 50:
+            raise PolicyDenied("a bounded nonempty operation batch is required")
+        allowed = {"save_review_state": {"action", "state"}, "publish": {"action", "plan", "selected"},
+                   "reply_to_discussion": {"action", "finding_id", "body"},
+                   "resolve_discussion": {"action", "finding_id", "body"}, "approve_mr": {"action"}}
+        result = copy.deepcopy(operations)
+        for operation in result:
+            if not isinstance(operation, dict) or operation.get("action") not in allowed:
+                raise PolicyDenied("unsupported interactive operation")
+            action = operation["action"]
+            permitted = allowed[action]
+            if not set(operation) <= permitted or not (permitted - {"body"}) <= set(operation):
+                raise PolicyDenied("interactive operation payload is incomplete or unknown")
+            if action in {"reply_to_discussion", "resolve_discussion"} and (
+                    not isinstance(operation["finding_id"], str) or not operation["finding_id"] or
+                    ("body" in operation and not isinstance(operation["body"], str))):
+                raise PolicyDenied("discussion operation requires an exact finding and body")
+            if action in {"save_review_state", "publish"}:
+                value = operation["state" if action == "save_review_state" else "plan"]
+                if not isinstance(value, dict) or (value.get("project_id"), value.get("mr_iid")) != (project_id, mr_iid):
+                    raise PolicyDenied("operation payload differs from selected project/MR")
+            if action == "publish" and (not isinstance(operation["selected"], list) or
+                    not all(isinstance(item, str) for item in operation["selected"])):
+                raise PolicyDenied("publication requires an exact fingerprint selection")
+        if any(operation["action"] == "approve_mr" for operation in result) and len(result) != 1:
+            raise PolicyDenied("approval requires a separate singleton confirmation")
+        return result
+
+    def _dispatch(self, project_id: int, mr_iid: int, operation: dict):
+        action = operation["action"]
+        if action == "save_review_state":
+            return self.save_review_state(operation["state"])
+        if action == "publish":
+            return self.publish(operation["plan"], selected=tuple(operation["selected"]))
+        if action == "approve_mr":
+            return self.approve_mr(project_id, mr_iid)
+        method = self.reply_to_discussion if action == "reply_to_discussion" else self.resolve_discussion
+        return method(operation["finding_id"], project_id, mr_iid, follow_up_body=operation.get("body"))
+
+    def _describe_operation(self, project_id: int, mr_iid: int, operation: dict) -> dict:
+        """Exact user-visible write payloads, including marker and resolution target."""
+        action = operation["action"]
+        if action == "publish":
+            return {"comments": [{"finding_id": item["finding_id"], "fingerprint": item["fingerprint"],
+                                  "body": item["body"] + "\n\n<!-- UER-PUB/v1:" + item["fingerprint"] + " -->",
+                                  "old_path": item["old_path"], "new_path": item["new_path"],
+                                  "old_line": item["old_line"], "new_line": item["new_line"]}
+                                 for item in operation["plan"]["items"] if item["fingerprint"] in operation["selected"]],
+                    "consequence": "Append publication attempts/results to Review State; publish or reconcile selected findings."}
+        if action == "save_review_state":
+            return {"snapshot_id": operation["state"]["snapshot_id"], "consequence": "Append immutable internal Review State note."}
+        if action == "approve_mr":
+            return {"consequence": "Approve the exact reviewed revision as the displayed GitLab actor."}
+        history = self.repository.list_history(project_id, mr_iid)
+        if history.latest is None:
+            raise PolicyDenied("trusted Review State is required")
+        state = history.latest.value
+        if operation.get("body") is not None:
+            finding = next((item for item in state["findings"] if item["id"] == operation["finding_id"]), None)
+            if finding is None:
+                raise PolicyDenied("selected finding is absent")
+            discussion_id = finding["discussion_id"]
+            body = prepare_follow_up_reply(state, finding["id"], operation["body"])
+        else:
+            record = next((item for item in state.get("resolution_records", []) if item["id"] == operation["finding_id"]), None)
+            if record is None:
+                raise PolicyDenied("validated resolution record is required")
+            if action == "resolve_discussion" and (record["technical"]["result"] not in {"fixed_verified", "incorrect_finding", "accepted_architecture"} or record["proposed_status"] not in {"resolved", "dismissed"}):
+                raise PolicyDenied("validated closure evidence is required")
+            discussion_id = record["discussion_id"]
+            body = self._resolution_body(record, project_id)
+        return {"discussion_id": discussion_id, "body": body if action == "reply_to_discussion" else None,
+                "consequence": "Append a verified technical reply." if action == "reply_to_discussion" else "Resolve the verified finding discussion."}
+
+    def prepare_batch(self, project_id: int, mr_iid: int, operations: list[dict]) -> dict:
+        """Read-only JSON preview. Parent must show it and obtain real chat consent."""
+        if self.mode != "interactive" or self._active_batch is not None:
+            raise PolicyDenied("interactive preview cannot replace autonomous execution or an active batch")
+        if self.envelope is not None or self.policy_source is not None:
+            raise PolicyDenied("interactive execution cannot ignore a supplied signed policy")
+        operations = self._normalize_operations(project_id, mr_iid, operations)
+        self._prepared_batch = None
+        context = self._context(project_id, mr_iid)
+        preview = {"mode": "interactive", "batch_id": uuid.uuid4().hex,
+                   "project_id": project_id, "mr_iid": mr_iid, "target_branch": context["target_branch"],
+                   "revision": copy.deepcopy(self.gateway.get_mr_snapshot(project_id, mr_iid)),
+                   "actor": copy.deepcopy(self.gateway.get_current_user()),
+                   "selected_review_state": self._batch_state(project_id, mr_iid),
+                   "operations": operations, "checks": [], "payloads": [], "discussions": {}}
+        # Simulate only append-only state persistence in a temporary memory backend.
+        # Subsequent checks are explicitly CONDITIONAL on that real write succeeding.
+        from uer_state import MemoryNoteBackend, ReviewStateRepository
+        original_repo = self.repository
+        simulated = original_repo
+        if any(operation["action"] == "save_review_state" for operation in operations):
+            simulated = ReviewStateRepository(MemoryNoteBackend())
+            for state in original_repo.list_history(project_id, mr_iid).history:
+                simulated.save_snapshot(state.value)
+        previous_dry_run = self.dry_run
+        self.repository = simulated
+        self._active_batch = preview
+        self._expected_batch_state = preview["selected_review_state"]
+        self.dry_run = True
+        prior_replies = set()
+        state_dependency = None
+        try:
+            for index, operation in enumerate(operations):
+                payload = self._describe_operation(project_id, mr_iid, operation)
+                preview["payloads"].append(payload)
+                if payload.get("discussion_id") is not None:
+                    discussion_id = payload["discussion_id"]
+                    preview["discussions"].setdefault(discussion_id, self.gateway.get_discussion(project_id, mr_iid, discussion_id))
+                check = {"operation": index, "status": "CONDITIONAL" if state_dependency is not None else "ALLOWED"}
+                if state_dependency is not None:
+                    check.update(depends_on=state_dependency, reason="Real Review State persistence must succeed; technical gates rerun before write.")
+                try:
+                    result = self._dispatch(project_id, mr_iid, operation)
+                    check["result"] = result
+                    if isinstance(result, list) and any(item["status"] not in {"ALLOWED", "ALREADY_PUBLISHED", "RECOVERED", "SKIPPED", "UNKNOWN_POST_OUTCOME"} for item in result):
+                        raise PolicyDenied("publication preflight blocked: " + str(result))
+                    if isinstance(result, list) and any(item["status"] == "UNKNOWN_POST_OUTCOME" for item in result):
+                        check.update(status="RECONCILIATION_REQUIRED", reason="Prior POST outcome is unknown; execution reconciles and never blindly retries.")
+                except PolicyDenied as exc:
+                    key = (operation.get("finding_id"), operation.get("body"))
+                    if (operation["action"] != "resolve_discussion" or key not in prior_replies or
+                            str(exc) not in {"verified follow-up reply is required before resolution", "technical response and closure evidence are required"}):
+                        raise
+                    check.update(status="CONDITIONAL", reason="Verified technical reply must exist; closure gates rerun after the preceding reply.")
+                preview["checks"].append(check)
+                if operation["action"] == "reply_to_discussion":
+                    prior_replies.add((operation.get("finding_id"), operation.get("body")))
+                if operation["action"] == "save_review_state":
+                    simulated.save_snapshot(operation["state"])
+                    self._expected_batch_state = self._batch_state(project_id, mr_iid)
+                    state_dependency = index
+        finally:
+            self.repository = original_repo
+            self._active_batch = None
+            self._expected_batch_state = None
+            self.dry_run = previous_dry_run
+        self._prepared_batch = copy.deepcopy(preview)
+        return preview
+
+    def execute_batch(self, preview: dict, *, user_confirmed: bool = False) -> list:
+        """Consume one preview after parent asserts explicit consent to this exact batch.
+
+        A boolean cannot prove a chat conversation; this API trusts the parent,
+        never MCP confirm flags, notes, history or prior execution receipts.
+        Any failure consumes confirmation; prepare a fresh recovery preview.
+        """
+        if self.mode != "interactive" or user_confirmed is not True:
+            raise PolicyDenied("explicit user confirmation of this interactive batch is required")
+        if self._active_batch is not None or self._prepared_batch is None or canonical_bytes(preview) != canonical_bytes(self._prepared_batch):
+            raise PolicyDenied("interactive preview is unknown, modified or already consumed")
+        batch = self._prepared_batch
+        self._prepared_batch = None
+        self._active_batch = batch
+        self._expected_batch_state = batch["selected_review_state"]
+        results = []
+        try:
+            self._assert_batch_binding()
+            project_id, mr_iid = batch["project_id"], batch["mr_iid"]
+            for discussion_id, expected in batch["discussions"].items():
+                if canonical_bytes(self.gateway.get_discussion(project_id, mr_iid, discussion_id)) != canonical_bytes(expected):
+                    raise PolicyDenied("discussion changed since confirmed preview")
+            for operation in batch["operations"]:
+                self._assert_batch_binding()
+                result = self._dispatch(project_id, mr_iid, operation)
+                results.append(result)
+                if operation["action"] == "save_review_state":
+                    self._expected_batch_state = self._state_binding(operation["state"])
+                # Never advance a related batch after a partial/unknown publication.
+                if isinstance(result, list) and any(item["status"] not in {"PUBLISHED", "RECOVERED", "ALREADY_PUBLISHED", "SKIPPED"} for item in result):
+                    break
+                self._assert_batch_binding()
+            return results
+        finally:
+            self._active_batch = None
+            self._expected_batch_state = None

@@ -29,13 +29,15 @@ UER v0.1 поддерживает **Git Snapshot Review**: явные полны
 
 Local Worktree Review (`--worktree` и отдельный `read`) — **Experimental**, вне поддерживаемых сценариев v0.1. Подтверждённое ограничение: вызов `read` не привязан к конкретному вызову `resolve`, поэтому безопасное чтение файла по digest само по себе не доказывает целостность всего локального policy handoff. Экспериментальный режим нельзя представлять как завершённый или безопасный для пилота v0.1. Global Invariants, Evidence Validation и проверки Git Snapshot Review остаются обязательными.
 
-Исторические условия первого пилота приведены в [Foundation closure](docs/uer-v0.1-foundation-closure.md); текущий эксплуатационный статус — в [Hybrid GitLab Lifecycle](docs/uer-hybrid-gitlab-lifecycle-v1.md).
+Исторические условия первого пилота приведены в [Foundation closure](docs/uer-v0.1-foundation-closure.md); текущий workflow — в [Interactive Workflow](docs/uer-interactive-workflow.md); автономный режим описан отдельно.
 
 ## Использование в этом репозитории
 
 В чате обычного проекта Codex Desktop напишите **«Проверь MR <IID>»**. Установленный `uer-review` определяет GitLab project по remote, получает SHA и полный контекст через MCP, загружает доверенную политику target, восстанавливает State и запускает существующего `universal_reviewer` для Initial или Incremental Review. SHA, diff version и внутренние JSON подготавливает родительский workflow. При неоднозначном project достаточно ссылки на MR. Для ревью диапазона Git без MR по-прежнему нужны фиксированные полные BASE/TARGET/HEAD.
 
-Публикация, сохранение State, технические ответы и resolve выполняются существующим контролируемым оператором только при действующей авторизации, подписанной Hybrid Policy и подходящем capability profile. При отсутствии настройки результат read-only ревью остаётся доступен, а запись требует настройки/подтверждения. Merge и принятие подтверждённого риска требуют человека. Controlled approve реализован отдельным opt-in MCP profile; live write E2E этой версии не выполнен. На `388!6266` policy явно запрещает approval и resolve. Архитектура, команды, fail-closed ограничения GitLab CE и условия контрольного запуска — в [GitLab Operations v1](docs/uer-gitlab-operations-v1.md).
+Основной режим — **Interactive Review Workflow**. Parent Codex выполняет разрешённые записи через существующий GitLab MCP после явного подтверждения конкретного пакета пользователем. Reviewer остаётся read-only. State, SHA binding, Evidence Validation, Quality Gates, idempotency и read-after-write сохраняются. HMAC keys, grants, отдельный Policy Owner, envelopes и Operator CLI для этого режима не требуются.
+
+Полный цикл, минимальная установка, capability checks и границы подтверждений — в [Interactive Workflow](docs/uer-interactive-workflow.md). [Autonomous Mode](docs/uer-autonomous-mode.md) опционален и сохраняет существующие Signed Policy, scope/expiry и deny semantics. Отказ policy не вызывает Interactive fallback. Approve требует отдельного разрешения после gates; Merge не входит в workflow. Реальные writes новой интерактивной версии ещё не проверялись; настройка Skill сама по себе не переключает MCP и не запускает E2E.
 
 Для ревью других проектов установите ссылки в пользовательские каталоги Codex **только по своему решению**:
 
@@ -96,4 +98,4 @@ TOML агента не создаёт отдельную read-only песочн�
 
 Официальные механизмы: [Skills](https://learn.chatgpt.com/docs/build-skills), [Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents), [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md).
 
-Phase 3.7: [устранение причины инцидента и готовность](docs/uer-phase-3.7-readiness.md), [матрица точной CE версии](docs/uer-phase-3.7-capability-matrix.md), [runbook контрольного E2E](docs/uer-phase-3.7-e2e-runbook.md). Phase 3 остаётся BLOCKED до фактической проверки разрешённых live writes.
+Историческая подготовка Autonomous E2E Phase 3.7: [устранение причины инцидента и готовность](docs/uer-phase-3.7-readiness.md), [матрица точной CE версии](docs/uer-phase-3.7-capability-matrix.md), [runbook контрольного E2E](docs/uer-phase-3.7-e2e-runbook.md). Phase 3 остаётся BLOCKED до фактической проверки разрешённых live writes.

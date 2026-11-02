@@ -1,5 +1,7 @@
 # UER Phase 3.7 — Controlled E2E Runbook
 
+> Architecture v2: основной сценарий — [Interactive Workflow](uer-interactive-workflow.md). Этот документ сохраняет предыдущий Signed Policy / operator workflow и исторические evidence для [Optional Autonomous Mode](uer-autonomous-mode.md); его криптографические prerequisites не обязательны в интерактивном режиме. Действующие signed contracts и запреты сохраняются.
+
 Общий статус Phase 3: **BLOCKED** до фактически разрешённого write E2E. Этот runbook не является signed policy, grant или разрешением на запись.
 
 ## Конкретный предлагаемый test object

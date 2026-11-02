@@ -1,5 +1,7 @@
 # UER Hybrid GitLab Review Lifecycle Policy v1
 
+> Architecture v2: основной сценарий — [Interactive Workflow](uer-interactive-workflow.md). Этот документ сохраняет предыдущий Signed Policy / operator workflow и исторические evidence для [Optional Autonomous Mode](uer-autonomous-mode.md); его криптографические prerequisites не обязательны в интерактивном режиме. Действующие signed contracts и запреты сохраняются.
+
 > Текущий Operations Layer, controlled approval candidate и диагностика 02.11.2026 описаны в [GitLab Operations v1](uer-gitlab-operations-v1.md). Ниже сохранены результаты пилота и ограничения версии 29.10.2026; утверждения об отсутствующих approval tools относятся к ней. Новый write E2E не выполнен.
 
 

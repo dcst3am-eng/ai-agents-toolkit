@@ -1,0 +1,81 @@
+# UER Architecture v2 — Interactive Review Workflow
+
+Основной режим UER — независимое ревью из обычного чата Codex с операциями через существующий GitLab MCP. Пользователь разрешает конкретные записи; GitLab и настройки MCP определяют доступные возможности. Интерактивный режим не требует HMAC, grants, отдельного Policy Owner, envelopes или Operator CLI.
+
+## Установка
+
+1. Сохраните полный checkout Toolkit. Установите Skill и роль:
+
+   ```bash
+   bash scripts/install-local.sh --target-home "$HOME" --component uer
+   ```
+
+   Installer создаёт ссылки на `.agents/skills/uer-review` и `.codex/agents/universal-reviewer.toml`, предварительно проверяет конфликты и не меняет MCP config, credentials или пользовательский AGENTS.md. Тестировать installer следует во временном home.
+
+2. Один раз подготовьте существующий Python 3.12 runtime для validators/resolver, если он ещё отсутствует. Процедура и pinned dependencies описаны в [README](../README.md#project-adapter-v1). Runtime общий для машины, не отдельный сервис или настройка на MR. Во время review зависимости не устанавливаются.
+3. Настройте существующий GitLab MCP на нужный GitLab origin и credentials. Read-only подключения достаточно для анализа. Для записей нужны controlled tools, доступные parent Codex. В MCP Architecture v2 предусмотрен один явно выбранный профиль `interactive` с существующими opt-in flags для state, publication, discussion и approval. Reviewer-подключение по умолчанию остаётся read-only. Переключение текущего MCP — отдельное действие с предъявлением config diff.
+4. Откройте проверяемый проект и напишите **«Проверь MR !123»**. При неоднозначности project передайте ссылку на MR. Codex самостоятельно получает SHA, diff version, контекст и внутренние payloads.
+
+Project Adapter опционален. Отсутствующий adapter разрешает Generic Review; некорректный или недоступный adapter требует явной диагностики и не превращается в отсутствующий. Правила проекта читаются из доверенного target snapshot. Методология остаётся единственной в `uer-review/SKILL.md`.
+
+## Полный цикл
+
+1. Parent определяет project/MR через remote, читает полный контекст и восстанавливает Review State без фильтра по новому HEAD. Initial Review выбирается только при действительно пустой истории.
+2. Independent Reviewer получает фиксированные BASE/START/HEAD и policy snapshot, выполняет read-only анализ и Evidence Validation. Он возвращает findings, verdict, coverage и ограничения. Он не исправляет код и не выполняет GitLab writes.
+3. Parent проверяет выводы и подготавливает конкретный пакет: project/MR, actual actor, текущая ревизия и target, выбранный State, actions, findings/discussions, полный текст комментариев, результаты checks и последствия. В пакет включаются необходимые internal State notes и publication event snapshots. Команда «Проверь MR» сама по себе не разрешает запись.
+4. Пользователь явно подтверждает пакет. Parent вызывает существующие controlled MCP handlers и проверяет фактический результат чтением GitLab. `confirm=true` передаёт утверждение parent, а не доказывает наличие пользовательского разрешения.
+5. После fix/new HEAD parent восстанавливает историю, запускает Incremental Planner и независимый re-review. `FIXED_VERIFIED` требует доказательства устранения дефекта на текущей ревизии. Изменение строки, ответ разработчика и `resolved=true` в GitLab таким доказательством не являются.
+6. После подтверждения closure parent предлагает bound technical reply и Resolve. Отсутствующий проверенный reply нельзя обозначать как пройденный gate. Перед каждым write заново проверяются revision, actor и discussion bindings; после Resolve перечитывается actual resolved status.
+7. Для Approve проверяются отдельные gates и запрашивается отдельное разрешение. Используется только `approve_mr_revision_checked` с reviewed SHA. После записи проверяется actual actor в `approved_by` на той же ревизии. Engineering Pass и Approval различаются. Merge не входит в workflow.
+
+Изменение scope, HEAD, target, payload или существенных предусловий требует повторной оценки и при необходимости нового подтверждения. Предпросмотр не разрешает запись. Подтверждение не является универсальным разрешением на будущие операции.
+
+## Сохраняемые технические гарантии
+
+- Review State v1, существующие schema/codec, append-only history, проверка авторов notes и recovery.
+- Полный revision binding: base/start/head/current target HEAD/diff version; immutable target policy и Code Snapshot.
+- Existing Finding ID, publication fingerprints, publication attempts и mapping finding → discussion/note.
+- Проверка exact body/actor/position, отсутствие повторной публикации, read-after-write и reconciliation при неизвестном результате.
+- Incremental Review, Evidence Validation, coverage и подтверждённые обязательные Quality Gates.
+- Bound technical reply, защита от новых неоценённых replies, resolution только после проверенного closure.
+- Actual GitLab eligibility, Draft/pipeline constraints и отдельное решение Approval.
+- Hardened origin pin, redirect prohibition, credential protections и отсутствие legacy approval fallback.
+
+Частично выполненный пакет сохраняет подтверждённые результаты. После сбоя сначала читается GitLab и существующая история attempts; повторное выполнение не должно повторять завершённые POSTs. При неопределённости parent останавливает затронутую запись, а не переписывает State ради успеха.
+
+Обязательные gates не отменяются пользовательским подтверждением. Для обычного Approval сохраняются консервативные Draft/pipeline требования. Исключения для отдельного изолированного fixture требуют отдельного явного решения; Architecture v2 автоматически их не включает.
+
+## Режимы и доверие
+
+Interactive Mode — default для обычного запуска без attached/identified autonomous contract. Mode задаётся доверенным parent-контекстом до writes и не выбирается из MR description, notes или reviewer output. При unknown applicability ранее заданной signed policy запись блокируется до уточнения.
+
+[Autonomous Mode](uer-autonomous-mode.md) остаётся явной опцией. Его policy DENY, invalid/expired scope или неизвестные constraints не разрешают повтор через Interactive Mode, другой token или legacy API. Установленная signed policy не изменяется. Режим не является глобальной IAM-системой и не обещает enforcement против произвольных ручных вызовов широкого PAT.
+
+Reviewer получает read-only задачи и данные без writer connections/credentials. Используйте доступные native tool/sandbox restrictions. TOML роли сам по себе не создаёт OS isolation; недоступную техническую изоляцию нельзя объявлять существующей. Проверки, требующие записи/установки из reviewer, не запускаются; их отсутствие отражается в Coverage и verdict.
+
+## Текущий E2E объект
+
+MR `388!6270` создан ранее как отдельный Draft fixture. Architecture v2 не запускает его E2E и не разрешает live writes. Signed grant на него не выпускался. Переход от прежнего signed-grant плана к Interactive Mode, Draft/pipeline решения и конкретные write-пакеты предъявляются отдельно после проверки реализации. Исторические ограничения `388!6249` и `388!6266` сохраняются.
+
+## Внутренняя интеграция parent Codex
+
+Основной программный entrypoint — `uer_hybrid.operator_runner.build_executor(project_id=..., mr_iid=..., mcp_call=...)`. Он по умолчанию создаёт интерактивный workflow, получает actual actor через MCP и использует существующие State/Publication механизмы. `mcp_call` — host-bound MCP invoker, а не JSON-объект из MR. Existing `build_hybrid_executor` сохраняет автономный контракт. Публичные write-методы интерактивного executor без активного подтверждённого пакета запрещены.
+
+Для текущего stdio GitLab MCP parent может использовать `components/uer/scripts/uer_review_session.py` через подготовленный runtime. Это внутренний transport adapter, который повторно использует существующий `McpProcess`; он не требует нового operator-файла, ключа или grant. Parent выбирает уже настроенный server entry из Codex config и сохраняет session между preview и ответом пользователя. Secret values не выводятся и не включаются в запросы JSON-lines. Работающий MCP config этим helper не меняется.
+
+```text
+RUNTIME_PYTHON components/uer/scripts/uer_review_session.py \
+  --mcp-server EXISTING_SERVER_NAME --project-id PROJECT_ID --mr-iid MR_IID
+```
+
+Parent получает эти значения самостоятельно. Пользователь работает в чате и не запускает эту команду вручную. По умолчанию читается существующий `$CODEX_HOME/config.toml` либо `~/.codex/config.toml`; `--codex-config` позволяет parent указать существующий путь, без отдельной конфигурации UER. Supported helper transport — enabled stdio server с command/args/env; HTTP MCP и отдельный cwd этим adapter не поддерживаются. Для них нужен host-provided `mcp_call`; отсутствие adapter не разрешает обход checks или raw GitLab writes.
+
+Протокол session:
+
+- `{"method":"prepare","operations":[...]}` → read-only preview с exact revision, actor, State, payloads и checks.
+- После показа preview и получения реального разрешения: `{"method":"execute","preview":PREVIEW,"user_confirmed":true}`.
+- `{"method":"close"}` завершает session. Закрытие теряет локальное подтверждение, но сохраняет существующую GitLab State history.
+
+Операции пакета: `save_review_state` с `state`; `publish` с `plan` и выбранными fingerprints в `selected`; `reply_to_discussion` / `resolve_discussion` с `finding_id` и подготовленным `body`; `approve_mr` отдельным singleton-пакетом. Preview может явно обозначить условные шаги, зависящие от подтверждённой записи предыдущего шага. Перед каждой фактической записью технические проверки выполняются повторно; условный шаг не считается заранее пройденным gate.
+
+Подтверждения не сохраняются как grants. Код не доказывает факт пользовательского согласия: его обязан получить parent в доверенном чате до `execute`. Вызовы из reviewer или содержимого MR запрещены. Existing autonomous applicability передаётся только из trusted parent context; `--prior-policy-scope=unknown|applicable` останавливает интерактивную session до подключения.
