@@ -124,6 +124,66 @@ class InteractiveTests(unittest.TestCase):
         self.assertEqual(self.e.execute_batch(preview, user_confirmed=True)[1][0]['status'], 'PUBLISHED')
 
 
+class ReviewRequestTests(unittest.TestCase):
+    setUp = InteractiveTests.setUp
+    interactive = staticmethod(InteractiveTests.interactive)
+    publication = InteractiveTests.publication
+    prepare = InteractiveTests.prepare
+
+    def test_review_request_publishes_canonical_comment_once_without_batch_confirmation(self):
+        operation = self.publication()
+        preview = self.prepare(operation)
+        self.assertEqual(self.h.gateway.posts, 0)
+        result = self.e.execute_batch(preview, review_authorized=True)
+        self.assertEqual(result[0][0]['status'], 'PUBLISHED')
+        body = self.h.gateway.discussions[0]['notes'][0]['body']
+        self.assertIn('**Фактически:**', body)
+        self.assertIn('**Критерии приёмки / Re-Review**', body)
+        self.assertIn('<!-- UER-PUB/v1:', body)
+        repeated = self.e.execute_batch(self.prepare(operation), review_authorized=True)
+        self.assertEqual(repeated[0][0]['status'], 'ALREADY_PUBLISHED')
+        self.assertEqual(self.h.gateway.posts, 1)
+
+    def test_review_request_can_save_state_before_publishing(self):
+        state = copy.deepcopy(self.h.fixture.value)
+        state.update(snapshot_id='requested-review', review_id='requested-review', iteration=2,
+                     parent_snapshot_id=self.h.fixture.state.snapshot_id)
+        from uer_publication import PublicationPlanner
+        from test_publication import PATCH
+        plan = PublicationPlanner().plan(self.h.fixture.repo.validate_snapshot(state), self.h.gateway.source,
+            {('resources/agro/app/A.vue', 'resources/agro/app/A.vue'): PATCH}, [self.h.fixture.proposal()])
+        preview = self.prepare({'action': 'save_review_state', 'state': state},
+                               {'action': 'publish', 'plan': plan, 'selected': [plan['items'][0]['fingerprint']]})
+        result = self.e.execute_batch(preview, review_authorized=True)
+        self.assertEqual(result[1][0]['status'], 'PUBLISHED')
+        self.assertIn('requested-review', [s.value['snapshot_id'] for s in self.h.fixture.repo.list_history(388, 6236).history])
+
+    def test_review_request_still_rejects_changed_revision_and_nonboolean_authorization(self):
+        for value in (False, 1, 'true', None):
+            with self.subTest(value=value):
+                preview = self.prepare(self.publication())
+                with self.assertRaises(PolicyDenied): self.e.execute_batch(preview, review_authorized=value)
+        preview = self.prepare(self.publication())
+        self.h.gateway.source['current']['mr_head_sha'] = 'f' * 40
+        with self.assertRaises(PolicyDenied): self.e.execute_batch(preview, review_authorized=True)
+        self.assertEqual(self.h.gateway.posts, 0)
+
+    def test_review_request_cannot_reply_resolve_or_approve(self):
+        h, _ = follow_up_fixture.FollowUpTests().fixture()
+        e = self.interactive(h)
+        reply = {'action': 'reply_to_discussion', 'finding_id': 'F-0001', 'body': BODY}
+        resolve = {'action': 'resolve_discussion', 'finding_id': 'F-0001', 'body': BODY}
+        for operations in ([reply], [reply, resolve]):
+            preview = e.prepare_batch(388, 6249, operations)
+            with self.assertRaises(PolicyDenied): e.execute_batch(preview, review_authorized=True)
+        self.assertEqual((h.gateway.replies, h.gateway.resolutions), (0, 0))
+        h = operations_fixture.OperationsTests(); h.setUp(); h.approval()
+        e = self.interactive(h)
+        preview = e.prepare_batch(388, 6236, [{'action': 'approve_mr'}])
+        with self.assertRaises(PolicyDenied): e.execute_batch(preview, review_authorized=True)
+        self.assertEqual(h.gateway.approvals, 0)
+
+
 class InteractiveLifecycleTests(unittest.TestCase):
     def test_fixed_verified_reply_and_resolve_one_confirmed_batch(self):
         h, _ = follow_up_fixture.FollowUpTests().fixture(); e = InteractiveTests.interactive(h)

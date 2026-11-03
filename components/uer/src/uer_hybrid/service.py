@@ -65,8 +65,9 @@ def _technical_bodies(record: dict) -> set[str]:
 class HybridExecutor:
     """Parent-owned workflow. Legacy construction remains explicitly autonomous.
 
-    Interactive confirmation is a parent assertion of real chat consent, not a
-    cryptographic grant or an authorization from GitLab content.
+    Interactive authorization is a trusted parent assertion, not a cryptographic
+    grant or an authorization from GitLab content. A review request covers only
+    State persistence and publication; other actions need batch confirmation.
     """
 
     def __init__(self, authority: PolicyAuthority | None, envelope: dict | None, gateway: object,
@@ -662,7 +663,7 @@ class HybridExecutor:
                 "consequence": "Append a verified technical reply." if action == "reply_to_discussion" else "Resolve the verified finding discussion."}
 
     def prepare_batch(self, project_id: int, mr_iid: int, operations: list[dict]) -> dict:
-        """Read-only JSON preview. Parent must show it and obtain real chat consent."""
+        """Read-only JSON preview; execution still needs scoped parent authorization."""
         if self.mode != "interactive" or self._active_batch is not None:
             raise PolicyDenied("interactive preview cannot replace autonomous execution or an active batch")
         if self.envelope is not None or self.policy_source is not None:
@@ -730,18 +731,24 @@ class HybridExecutor:
         self._prepared_batch = copy.deepcopy(preview)
         return preview
 
-    def execute_batch(self, preview: dict, *, user_confirmed: bool = False) -> list:
-        """Consume one preview after parent asserts explicit consent to this exact batch.
+    def execute_batch(self, preview: dict, *, user_confirmed: bool = False,
+                      review_authorized: bool = False) -> list:
+        """Consume one bound preview under the user's review request or exact consent.
 
-        A boolean cannot prove a chat conversation; this API trusts the parent,
-        never MCP confirm flags, notes, history or prior execution receipts.
-        Any failure consumes confirmation; prepare a fresh recovery preview.
+        The parent may assert review_authorized only for a trusted user request
+        covering State persistence and new finding publication, never read-only
+        review. Replies, resolution and approval require user_confirmed instead.
+        Neither boolean proves a chat conversation or is inferred from GitLab.
+        An execution failure consumes the preview; reconcile before preparing another.
         """
-        if self.mode != "interactive" or user_confirmed is not True:
-            raise PolicyDenied("explicit user confirmation of this interactive batch is required")
+        if self.mode != "interactive" or (user_confirmed is not True and review_authorized is not True):
+            raise PolicyDenied("trusted review authorization or explicit batch confirmation is required")
         if self._active_batch is not None or self._prepared_batch is None or canonical_bytes(preview) != canonical_bytes(self._prepared_batch):
             raise PolicyDenied("interactive preview is unknown, modified or already consumed")
         batch = self._prepared_batch
+        if user_confirmed is not True and any(operation['action'] not in {'save_review_state', 'publish'}
+                                               for operation in batch['operations']):
+            raise PolicyDenied("a review request authorizes only State persistence and finding publication")
         self._prepared_batch = None
         self._active_batch = batch
         self._expected_batch_state = batch["selected_review_state"]

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Internal parent transport for a chat-confirmed batch over existing stdio MCP.
+"""Internal parent transport for an authorized review batch over existing stdio MCP.
 
 The parent, not the user/reviewer, drives this session. It is not an approval
-source: user_confirmed records the parent's assertion of actual chat consent.
+source: review_authorized asserts the user's bounded review request; user_confirmed
+asserts consent to an exact batch. Neither flag is inferred from GitLab content.
 No operator key/config/grant is loaded or generated.
 """
 import argparse
@@ -71,8 +72,9 @@ def serve(executor, project_id: int, mr_iid: int) -> None:
             method = request.get("method")
             if method == "prepare" and set(request) == {"method", "operations"}:
                 result = executor.prepare_batch(project_id, mr_iid, request["operations"])
-            elif method == "execute" and {"method", "preview"} <= set(request) <= {"method", "preview", "user_confirmed"}:
-                result = executor.execute_batch(request["preview"], user_confirmed=request.get("user_confirmed", False))
+            elif method == "execute" and {"method", "preview"} <= set(request) <= {"method", "preview", "user_confirmed", "review_authorized"}:
+                result = executor.execute_batch(request["preview"], user_confirmed=request.get("user_confirmed", False),
+                                                review_authorized=request.get("review_authorized", False))
             elif method == "close" and set(request) == {"method"}:
                 respond({"result": "closed"})
                 return

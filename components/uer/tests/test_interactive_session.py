@@ -36,7 +36,13 @@ class InteractiveSessionTests(unittest.TestCase):
                 path.write_text(config)
                 with self.assertRaises(ValueError): load_stdio_server(path, 'gitlab')
 
-    def test_real_parent_session_survives_chat_confirmation_and_reconciles_repeated_publication(self):
+    def test_real_parent_session_runs_request_authorized_review_and_reconciles_repeated_publication(self):
+        self.run_parent_session('review_authorized')
+
+    def test_real_parent_session_preserves_exact_batch_confirmation(self):
+        self.run_parent_session('user_confirmed')
+
+    def run_parent_session(self, authorization):
         from uer_state.validation import validate_state
         h = hybrid.HybridTests(); h.setUp()
         state = copy.deepcopy(h.fixture.value)
@@ -60,13 +66,13 @@ class InteractiveSessionTests(unittest.TestCase):
                 preview = request({'method': 'prepare', 'operations': operations})['result']
                 denied = request({'method': 'execute', 'preview': preview})
                 self.assertEqual(denied['error']['code'], 'PolicyDenied')
-                first = request({'method': 'execute', 'preview': preview, 'user_confirmed': True})
+                first = request({'method': 'execute', 'preview': preview, authorization: True})
                 self.assertNotIn('error', first)
                 self.assertIsInstance(first['result'][0]['note_id'], int)
                 self.assertEqual(first['result'][0]['state']['value']['snapshot_id'], 'session-review')
                 self.assertEqual(first['result'][1][0]['status'], 'PUBLISHED')
                 prepared = request({'method': 'prepare', 'operations': [publication]})['result']
-                repeated = request({'method': 'execute', 'preview': prepared, 'user_confirmed': True})
+                repeated = request({'method': 'execute', 'preview': prepared, authorization: True})
                 self.assertEqual(repeated['result'][0][0]['status'], 'ALREADY_PUBLISHED')
                 request({'method': 'close'})
                 self.assertEqual(proc.wait(timeout=5), 0)
