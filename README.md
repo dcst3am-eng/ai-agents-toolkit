@@ -37,7 +37,20 @@ bash scripts/install-local.sh --target-home "$HOME" --component redmine-task-man
 
 Можно повторить `--component NAME`, чтобы установить несколько компонентов, или передать `--all`. Прежний вызов только с `--target-home` сохраняется как установка всех компонентов.
 
-Installer создаёт абсолютные ссылки. Компонент `uer` подключает навык `uer-review` и роль `universal-reviewer.toml`; `git-change-management` и `redmine-task-management` — только свои навыки. Установка простого навыка не требует исходников UER, Python или его runtime. До записи проверяются все выбранные источники, целевые пути и родительские каталоги. Существующие файлы и чужие ссылки не заменяются; повторная установка тех же ссылок безопасна. Неизбранные компоненты не проверяются и не устанавливаются. Персональные шаблоны Redmine installer не создаёт и не переносит.
+The installer creates absolute skill symlinks. Component `uer` also installs
+`~/.codex/agents/universal-reviewer.toml` as a regular file for native agent
+registration; the other components install only their skills. UER upgrades migrate
+an existing symlink to this checkout and adopt a regular profile identical to the
+current source. A hidden `.universal-reviewer.toml.toolkit-baseline` beside the
+profile records the last installed bytes, allowing subsequent source updates only
+when the installed copy is unchanged. Locally modified or unmanaged differing
+profiles, foreign links and conflicting receipts stop the complete selection
+before installation. Copying uses temporary files and per-file atomic replacement;
+this is not a transaction across every filesystem operation. Do not remove the
+receipt to force an update: reconcile local changes first. Selected sources,
+parents and targets are checked; unselected components are untouched. Skill-only
+installation requires neither UER sources nor Python. Redmine personal templates
+are not created or moved.
 
 Installer не редактирует глобальные `AGENTS.md` и `~/.codex/config.toml`. Перемещение репозитория нарушит абсолютные ссылки. Если новая роль или навык не видны в текущем сеансе Codex, откройте новый сеанс.
 

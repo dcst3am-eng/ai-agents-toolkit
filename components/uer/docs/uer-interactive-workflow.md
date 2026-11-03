@@ -10,7 +10,13 @@
    bash scripts/install-local.sh --target-home "$HOME" --component uer
    ```
 
-   Installer создаёт ссылки на `.agents/skills/uer-review` и `.codex/agents/universal-reviewer.toml`, предварительно проверяет конфликты и не меняет MCP config, credentials или пользовательский AGENTS.md. Тестировать installer следует во временном home.
+   The installer creates the skill symlink and a regular TOML agent profile. It
+   migrates its legacy profile link and refreshes an unchanged managed copy using
+   `.codex/agents/.universal-reviewer.toml.toolkit-baseline`. Local profile edits,
+   foreign targets and conflicting receipts are preserved and stop installation
+   during preflight. See the component README for adoption and update boundaries.
+   MCP config, credentials and user AGENTS.md are unchanged. Test in a temporary
+   home; installation in the real user home requires a separate explicit action.
 
 2. Один раз подготовьте существующий Python 3.12 runtime для validators/resolver, если он ещё отсутствует. Процедура и pinned dependencies описаны в [README](../README.md#project-adapter-v1). Runtime общий для машины, не отдельный сервис или настройка на MR. Во время review зависимости не устанавливаются.
 3. Настройте существующий GitLab MCP на нужный GitLab origin и credentials. Read-only подключения достаточно для анализа. Для записей нужны controlled tools, доступные parent Codex. В MCP Architecture v2 предусмотрен один явно выбранный профиль `interactive` с существующими opt-in flags для state, publication, discussion и approval. Reviewer-подключение по умолчанию остаётся read-only. Переключение текущего MCP — отдельное действие с предъявлением config diff.

@@ -86,7 +86,9 @@ class FoundationTests(unittest.TestCase):
             result = self.run_installer(home, selection=("--component", "uer"))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((home / ".agents/skills/uer-review").resolve(), SKILL.parent)
-            self.assertEqual((home / ".codex/agents/universal-reviewer.toml").resolve(), AGENT)
+            agent = home / ".codex/agents/universal-reviewer.toml"
+            self.assertFalse(agent.is_symlink())
+            self.assertEqual(agent.read_bytes(), AGENT.read_bytes())
             self.assertFalse((home / ".agents/skills/git-change-management").exists())
 
     def test_selection_is_validated_before_installation(self) -> None:
@@ -135,8 +137,9 @@ class FoundationTests(unittest.TestCase):
             self.assertTrue(git_link.is_symlink())
             self.assertEqual(git_link.readlink(), GIT_SKILL.parent)
             self.assertEqual(git_link.resolve(), GIT_SKILL.parent)
-            self.assertTrue(agent_link.is_symlink())
-            self.assertEqual(agent_link.resolve(), AGENT)
+            self.assertFalse(agent_link.is_symlink())
+            self.assertTrue(agent_link.is_file())
+            self.assertEqual(agent_link.read_bytes(), AGENT.read_bytes())
             self.assertEqual((home / ".agents/skills/redmine-task-management").resolve(), REDMINE_SKILL.parent)
             self.assertFalse((home / ".codex" / "config.toml").exists())
 

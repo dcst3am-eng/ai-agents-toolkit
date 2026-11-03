@@ -19,7 +19,15 @@ Redmine's personal YAML behavior templates belong outside the repository and ins
 
 ## Locating component resources after installation
 
-The installer creates absolute symlinks to the canonical skill and role paths. Skills locate their component from the Toolkit root, three parents above their **real** skill directory. Resolve the installed symlink before traversing parents. Keep the complete checkout available: copying only `.agents/skills/` does not include the component tools.
+The installer creates absolute symlinks to canonical skill directories and a
+regular copy of the UER agent profile. A hidden
+`.codex/agents/.universal-reviewer.toml.toolkit-baseline` stores the last installed
+profile bytes; it is update state, not a second discoverable `.toml` role. Reruns
+migrate a known link or adopt an identical manual copy, refresh an unchanged
+managed copy, and reject locally edited or unmanaged differing profiles. Keep the
+receipt with the installation and reconcile edits before retrying a conflict.
+
+Skills locate their component from the Toolkit root, three parents above their **real** skill directory. Resolve the installed symlink before traversing parents. Keep the complete checkout available: copying only `.agents/skills/` does not include the component tools.
 
 Component scripts locate their own assets from `__file__` or their physical shell-script directory. Their operation must not depend on the caller's working directory. The shared check runner supplies component-specific import paths only to that group's process.
 

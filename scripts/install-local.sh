@@ -74,8 +74,43 @@ for component in "${components[@]}"; do
   esac
 done
 
+# Keep the last installed bytes as a receipt, not as a second discoverable agent.
+# This permits upgrades while rejecting locally edited or foreign profiles.
+check_agent_target() {
+  local source=$1 target=$2
+  local baseline="$(dirname "$target")/.universal-reviewer.toml.toolkit-baseline"
+  if [[ -L $target ]]; then
+    if [[ $(readlink "$target") != "$source" ]]; then
+      printf 'Existing agent differs; nothing replaced: %s\n' "$target" >&2
+      exit 1
+    fi
+  elif [[ -f $target ]]; then
+    if ! cmp -s "$source" "$target" && ! {
+      [[ -f $baseline && ! -L $baseline ]] && cmp -s "$baseline" "$target"
+    }; then
+      printf 'Agent has local changes or no matching install receipt: %s\n' "$target" >&2
+      exit 1
+    fi
+  elif [[ -e $target ]]; then
+    printf 'Existing agent differs; nothing replaced: %s\n' "$target" >&2
+    exit 1
+  fi
+  if [[ -e $baseline || -L $baseline ]]; then
+    if [[ ! -f $baseline || -L $baseline ]] || {
+      ! cmp -s "$baseline" "$source" && ! cmp -s "$baseline" "$target"
+    }; then
+      printf 'Conflicting agent install receipt: %s\n' "$baseline" >&2
+      exit 1
+    fi
+  fi
+}
+
 check_target() {
   local source=$1 target=$2
+  if [[ $3 == Agent ]]; then
+    check_agent_target "$source" "$target"
+    return
+  fi
   if [[ -L $target && $(readlink "$target") == "$source" ]]; then
     return 0
   fi
@@ -101,12 +136,31 @@ for ((i=0; i<${#sources[@]}; i++)); do
     fi
     directory=$(dirname "$directory")
   done
-  check_target "${sources[$i]}" "${targets[$i]}"
+  check_target "${sources[$i]}" "${targets[$i]}" "${labels[$i]}"
 done
 
+profile_temporary=""
+baseline_temporary=""
+cleanup() {
+  if [[ -n $profile_temporary ]]; then rm -f "$profile_temporary"; fi
+  if [[ -n $baseline_temporary ]]; then rm -f "$baseline_temporary"; fi
+}
+trap cleanup EXIT
+
 for ((i=0; i<${#sources[@]}; i++)); do
-  mkdir -p "$(dirname "${targets[$i]}")"
-  if [[ ! -L ${targets[$i]} ]]; then
+  directory=$(dirname "${targets[$i]}")
+  mkdir -p "$directory"
+  if [[ ${labels[$i]} == Agent ]]; then
+    # Stage both copies before replacing anything; never copy through a symlink.
+    profile_temporary=$(mktemp "$directory/.uer-profile.XXXXXX")
+    baseline_temporary=$(mktemp "$directory/.uer-baseline.XXXXXX")
+    cp "${sources[$i]}" "$profile_temporary"
+    cp "$profile_temporary" "$baseline_temporary"
+    mv -f "$profile_temporary" "${targets[$i]}"
+    profile_temporary=""
+    mv -f "$baseline_temporary" "$directory/.universal-reviewer.toml.toolkit-baseline"
+    baseline_temporary=""
+  elif [[ ! -L ${targets[$i]} ]]; then
     ln -s "${sources[$i]}" "${targets[$i]}"
   fi
   printf '%s: %s\n' "${labels[$i]}" "${targets[$i]}"

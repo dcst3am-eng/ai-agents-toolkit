@@ -39,13 +39,24 @@ Local Worktree Review (`--worktree` и отдельный `read`) — **Experime
 
 Полный цикл, минимальная установка, capability checks и границы подтверждений — в [Interactive Workflow](docs/uer-interactive-workflow.md). [Autonomous Mode](docs/uer-autonomous-mode.md) опционален и сохраняет существующие Signed Policy, scope/expiry и deny semantics. Отказ policy не вызывает Interactive fallback. Approve требует отдельного разрешения после gates; Merge не входит в workflow. Реальные writes новой интерактивной версии ещё не проверялись; настройка Skill сама по себе не переключает MCP и не запускает E2E.
 
-Для ревью других проектов установите ссылки в пользовательские каталоги Codex **только по своему решению**:
+Install UER into the user Codex directories only as an explicit operator action:
 
 ```bash
 bash scripts/install-local.sh --target-home "$HOME" --component uer
 ```
 
-Installer создаёт ссылки `~/.agents/skills/uer-review` и `~/.codex/agents/universal-reviewer.toml`. Он предварительно проверяет все цели, не перезаписывает существующие файлы или ссылки, повторный запуск с теми же ссылками безопасен. Путь к репозиторию должен оставаться доступным: перенос репозитория сделает абсолютные ссылки недействительными. Installer не редактирует `~/.codex/config.toml` и глобальный `AGENTS.md`. Если новая роль или Skill не видны в текущем сеансе, откройте новый сеанс Codex.
+The installer keeps `~/.agents/skills/uer-review` as a symlink and installs
+`~/.codex/agents/universal-reviewer.toml` as a regular TOML file. It migrates the
+old link to this checkout, accepts an identical manually copied profile, and
+updates unchanged managed copies using the last-installed-byte receipt
+`.codex/agents/.universal-reviewer.toml.toolkit-baseline`. Different unmanaged or
+locally edited profiles, foreign links and conflicting receipts are preserved and
+block the complete selected install. Keep the receipt; reconcile local changes
+before an upgrade. The profile and receipt are each replaced atomically, but the
+whole multi-file install is not transactional. Keep the checkout available for
+skill links. MCP configuration and global AGENTS.md are not edited. Test effects
+in a temporary home; a successful native `universal_reviewer` spawn is separate
+from file-content validation.
 
 В проверенной версии CLI `0.164.0-alpha.11.1` обычный запуск обнаружил репозиторную роль. Запуск с `--ignore-user-config` без временной регистрации через `-c agents.universal_reviewer.config_file=...` вернул `unknown agent_type`; этот режим не проверялся как способ установки.
 
