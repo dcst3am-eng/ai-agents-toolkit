@@ -185,11 +185,13 @@ class SecureWorktreeReader:
 
 
 class Snapshot:
-    def __init__(self, repo: Path, sha: str | None, worktree: SecureWorktreeReader | OSError | None = None):
+    def __init__(self, repo: Path, sha: str | None, worktree: SecureWorktreeReader | OSError | None = None, *, source: str | None = None):
         self.repo = repo
         self.sha = sha
         self.worktree = worktree
+        self.source_label = source
         self.cached_reads: dict[str, bytes] = {}
+        self.policy_reads: dict[str, bytes | None] = {}
         self.entries: dict[str, str] = {}
         if sha is not None:
             for record in git(repo, "ls-tree", "-rz", sha).split(b"\0"):
@@ -201,7 +203,7 @@ class Snapshot:
 
     @property
     def source(self) -> str:
-        return self.sha or "worktree"
+        return self.source_label or self.sha or "worktree"
 
     def has_symlink(self, path: str) -> bool:
         safe_path(path)
@@ -237,12 +239,39 @@ class Snapshot:
             if not self.is_file(path):
                 return None
             return git(self.repo, "show", f"{self.sha}:{path}")
+        if self.source_label == "project_directory":
+            if path not in self.policy_reads:
+                self.policy_reads[path] = self._reader().read(path)
+            return self.policy_reads[path]
         if path not in self.cached_reads:
             raw = self._reader().read(path)
             if raw is not None:
                 self.cached_reads[path] = raw
             return raw
         return self.cached_reads[path]
+
+    def project_manifest(self) -> dict[str, Any]:
+        files = [{"path": path, "sha256": hashlib.sha256(raw).hexdigest() if raw is not None else None}
+                 for path, raw in sorted(self.policy_reads.items())]
+        # Match uer_state.validation.canonical_bytes without importing the state
+        # runtime: the standalone resolver also runs under Python's -I mode.
+        canonical = json.dumps(files, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+        return {"source": "project_directory", "root": str(self.repo), "digest": hashlib.sha256(canonical).hexdigest(), "files": files}
+
+    def verify_project_reads(self) -> None:
+        original = os.fstat(self._reader().root_fd)
+        # Open the named root again: the original fd alone would miss a root or
+        # parent-directory replacement after discovery.
+        actual_root = Path(git(self.repo, "rev-parse", "--show-toplevel").decode().strip()).resolve()
+        if actual_root != self.repo:
+            raise WorktreeReadUnavailable("Project policy Git root changed during resolution")
+        with SecureWorktreeReader(self.repo) as fresh:
+            current = os.fstat(fresh.root_fd)
+            if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino):
+                raise WorktreeReadUnavailable("Project policy root changed during resolution")
+            for path, expected in self.policy_reads.items():
+                if fresh.read(path) != expected:
+                    raise WorktreeReadUnavailable(f"Project policy changed during resolution: {path}")
 
 
 def yaml_document(raw: bytes) -> Any:
@@ -418,7 +447,8 @@ def instructions(snapshot: Snapshot, path: str) -> tuple[list[dict[str, Any]], l
                 problems.append(diagnostic("instruction_unavailable", str(error), path=path, instruction=candidate))
                 break
             if raw is not None:
-                found.append({"path": candidate, "source": snapshot.source, "sha256": hashlib.sha256(raw).hexdigest(), "empty": not bool(raw.strip())})
+                source = f"{snapshot.source}:{candidate}" if snapshot.source == "project_directory" else snapshot.source
+                found.append({"path": candidate, "source": source, "sha256": hashlib.sha256(raw).hexdigest(), "empty": not bool(raw.strip())})
                 break
     return found, problems
 
@@ -438,22 +468,24 @@ def root_matches(root: str, path: str) -> bool:
     return root == "." or path == root or path.startswith(root + "/")
 
 
-def resolve(repo: Path, base_ref: str, policy_ref: str | None, head_ref: str | None) -> dict[str, Any]:
+def resolve(repo: Path, base_ref: str, policy_ref: str | None, head_ref: str | None, *, project_policy: bool = False) -> dict[str, Any]:
+    if project_policy and (policy_ref is None or head_ref is None):
+        raise ValueError("--project-policy requires --policy-ref and --head-ref")
     repo = repo.resolve()
     actual_root = Path(git(repo, "rev-parse", "--show-toplevel").decode().strip()).resolve()
     if actual_root != repo:
         raise ValueError(f"--repo must name the Git root: {actual_root}")
-    if policy_ref is None:
+    if policy_ref is None or project_policy:
         try:
             reader = SecureWorktreeReader(repo)
         except OSError as error:
-            return _resolve(repo, base_ref, policy_ref, head_ref, error)
+            return _resolve(repo, base_ref, policy_ref, head_ref, error, project_policy=project_policy)
         with reader:
-            return _resolve(repo, base_ref, policy_ref, head_ref, reader)
+            return _resolve(repo, base_ref, policy_ref, head_ref, reader, project_policy=project_policy)
     return _resolve(repo, base_ref, policy_ref, head_ref, None)
 
 
-def _resolve(repo: Path, base_ref: str, policy_ref: str | None, head_ref: str | None, worktree: SecureWorktreeReader | OSError | None) -> dict[str, Any]:
+def _resolve(repo: Path, base_ref: str, policy_ref: str | None, head_ref: str | None, worktree: SecureWorktreeReader | OSError | None, *, project_policy: bool = False) -> dict[str, Any]:
     base_sha = commit_sha(repo, base_ref)
     head_sha = commit_sha(repo, head_ref) if head_ref is not None else None
     changes = changed_files(repo, base_sha, head_sha)
@@ -472,13 +504,13 @@ def _resolve(repo: Path, base_ref: str, policy_ref: str | None, head_ref: str | 
         status, adapter = "unavailable", None
         policy_snapshot = None
     else:
-        policy_snapshot = Snapshot(repo, policy_sha, worktree)
+        policy_snapshot = Snapshot(repo, None if project_policy else policy_sha, worktree, source="project_directory" if project_policy else None)
         status, adapter, errors = validate_adapter(policy_snapshot)
         diagnostics.extend(errors)
     resolved: dict[str, Any] = {
         "execution_mode": "project_aware" if status == "valid" else "generic",
         "policy_status": status,
-        "policy_snapshot": {"sha": policy_sha, "source": policy_snapshot.source if policy_snapshot else "unavailable"},
+        "policy_snapshot": {"sha": None if project_policy else policy_sha, "source": policy_snapshot.source if policy_snapshot else "unavailable"},
         "code_snapshot": {"base_sha": base_sha, "head_sha": head_sha, "source": code_snapshot.source},
         "changes": changes,
         "paths": {},
@@ -599,6 +631,15 @@ def _resolve(repo: Path, base_ref: str, policy_ref: str | None, head_ref: str | 
         "code_root_symlinks": code_root_symlinks,
         "pass_allowed": not unconfirmed,
     }
+    if project_policy:
+        resolved["policy_snapshot"]["anchor_sha"] = policy_sha
+        if policy_snapshot is not None:
+            resolved["policy_snapshot"]["project_policy"] = policy_snapshot.project_manifest()
+            try:
+                policy_snapshot.verify_project_reads()
+            except (OSError, ValueError) as error:
+                resolved["diagnostics"].append(diagnostic("project_policy_changed", str(error)))
+                resolved["coverage"].update(project_policy="unconfirmed", required_checks="unconfirmed", pass_allowed=False)
     return resolved
 
 
@@ -630,6 +671,7 @@ def main() -> int:
     mode.add_argument("--worktree", action="store_true", help="Use the local checkout for policy and code")
     mode.add_argument("--policy-ref", help="Trusted target commit for MR policy")
     command.add_argument("--head-ref", help="Reviewed head commit; required with --policy-ref")
+    command.add_argument("--project-policy", action="store_true", help="Use local project policy with immutable MR code and a target revision anchor")
     read_command = subparsers.add_parser("read", help="Read one selected local policy file through the secure worktree reader")
     read_command.add_argument("--repo", type=Path, required=True)
     read_command.add_argument("--path", required=True)
@@ -641,12 +683,14 @@ def main() -> int:
         except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired) as error:
             print(json.dumps({"status": "unavailable", "diagnostics": [diagnostic("worktree_read_unavailable", str(error), path=args.path)]}))
         return 0
+    if args.project_policy and (not args.policy_ref or not args.head_ref):
+        parser.error("--project-policy requires --policy-ref and --head-ref")
     if args.policy_ref and not args.head_ref:
         parser.error("--head-ref is required with --policy-ref")
     if args.worktree and args.head_ref:
         parser.error("--head-ref cannot be used with --worktree")
     try:
-        result = resolve(args.repo, args.base_ref, args.policy_ref, args.head_ref)
+        result = resolve(args.repo, args.base_ref, args.policy_ref, args.head_ref, project_policy=args.project_policy)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(json.dumps({"error": str(error), "code": "execution_unavailable"}), file=sys.stdout)
         return 2

@@ -12,6 +12,8 @@ Use the shared workflow's read-only preview and controlled execution. Neither a 
 
 ## State and findings
 
+For ordinary MR review, resolve policy from the verified local project root with `--project-policy` alongside fixed BASE/target/HEAD refs. Keep the resolver's `policy_snapshot.project_policy` manifest in Review State, including missing-path entries. Pass its digest/provenance to the Incremental Planner and resolution assessment. The target SHA is a revision anchor; it does not supply these active rules. Local policy changes require a fresh resolver result and evidence validation before dependent writes, even if the MR SHA is unchanged. See [Adapter v1](adapter-v1.md) for selection and secure reads.
+
 Keep Review State v1, the schema, append-only history, IDs, checksums and existing recovery/planner contracts. Persist canonical JSON snapshots through `LocalStateWriter` in the durable SQLite store described in `SKILL.md`; never create a State note or save notification in GitLab. Directory/file permissions are private. `LocalPersistResult` returns `state`, `storage_path` and `current`, not a GitLab State note ID. Check readback and freshness before claiming current State.
 
 Bind the local namespace to the trusted GitLab origin, project ID and IID verified through the existing MCP connection. The first use imports complete, author-verified legacy MR note history read-only and records completion, including empty history. Incomplete/untrusted history or local storage failure blocks dependent actions without remote-note fallback. Existing legacy notes remain unchanged; deletion needs separate explicit authorization and is never automatic. `MemoryNoteBackend` and `FileNoteBackend` are fixtures, not the durable local store.

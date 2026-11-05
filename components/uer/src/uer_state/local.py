@@ -14,6 +14,7 @@ from urllib.parse import quote, unquote, urlsplit
 from .codec import decode_note, encode_note
 from .gitlab import ApprovalRequired, GitLabStateWriter, IdentityPolicy
 from .model import ReviewState, StateError
+from .project_policy import verify_project_policy
 from .recovery import reconstruct
 from .repository import ReviewStateRepository
 from .storage import Note, NoteBackend, StorageReadError
@@ -244,6 +245,8 @@ class LocalStateWriter:
         if action != "persist_review_state":
             raise ApprovalRequired("explicit persist_review_state action required")
         state = validate_state(value)
+        if "project_policy" in state.value:
+            verify_project_policy(state.value["project_policy"])
         self.policy.authorize("state_writer", state.mr[0], self.gateway)
         current = self._snapshot(state)
         with self.backend.transaction():
@@ -254,11 +257,15 @@ class LocalStateWriter:
             if existing is not None:
                 if canonical_bytes(existing.value) != canonical_bytes(state.value):
                     raise StateError("snapshot ID already has different content")
+                if "project_policy" in state.value:
+                    verify_project_policy(state.value["project_policy"])
                 return LocalPersistResult(existing, str(self.backend.database_path), self._matches_review(current, state))
             if not self._matches_review(current, state):
                 raise StateError("reviewed MR revision differs from current GitLab revision")
             if not self._matches_review(self._snapshot(state), state):
                 raise StateError("MR changed before local state save")
+            if "project_policy" in state.value:
+                verify_project_policy(state.value["project_policy"])
             saved = self.repository.save_snapshot(state.value)
         try:
             after = self._snapshot(state)

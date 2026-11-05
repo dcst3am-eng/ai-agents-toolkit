@@ -6,6 +6,20 @@
   "required": ["schema_version", "review_id", "snapshot_id", "project_id", "mr_iid", "iteration", "parent_snapshot_id", "git_snapshot", "reviewer", "findings", "coverage", "verdict"],
   "properties": {
     "schema_version": {"const": 1},
+    "project_policy": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "root", "digest", "files"],
+      "properties": {
+        "source": {"const": "project_directory"},
+        "root": {"type": "string", "pattern": "^/"},
+        "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "files": {"type": "array", "minItems": 1, "items": {
+          "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+          "properties": {"path": {"type": "string", "minLength": 1},
+            "sha256": {"anyOf": [{"type": "string", "pattern": "^[0-9a-f]{64}$"}, {"type": "null"}]}}
+        }}
+      }
+    },
     "snapshot_kind": {"enum": ["review", "publication"]},
     "review_id": {"$ref": "#/$defs/id"},
     "snapshot_id": {"$ref": "#/$defs/id"},

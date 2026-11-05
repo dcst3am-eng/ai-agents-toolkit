@@ -12,6 +12,7 @@ from typing import Mapping
 
 from uer_incremental import ContextRead, PlanResult
 from uer_state import FileNoteBackend, MemoryNoteBackend, ReviewStateRepository, StateError
+from uer_state.project_policy import verify_project_policy
 from uer_state.validation import DECISION_VALIDATOR, RESOLUTION_VALIDATOR, canonical_bytes
 
 
@@ -44,6 +45,7 @@ class TechnicalAssessment:
     policy_checked: bool
     limitations: tuple[str, ...] = ()
     requirements_verified: tuple[str, ...] = ()
+    policy_context_digest: str | None = None
 
 
 def propose_resolution(recovery, context: dict, plan_result: PlanResult, read: ContextRead,
@@ -71,6 +73,8 @@ def propose_resolution(recovery, context: dict, plan_result: PlanResult, read: C
         raise StateError("plan and selected Git snapshot disagree")
     if technical.head_sha != version["head_sha"] or technical.policy_revision != version["target_sha"]:
         raise StateError("technical assessment is stale")
+    if technical.policy_context_digest != checked.get("policy_context_digest"):
+        raise StateError("technical assessment project policy context is stale")
     if interpretation.intent not in INTENTS or technical.result not in RESULTS:
         raise StateError("unsupported interpretation or technical result")
     if not interpretation.reply_ids or len(set(interpretation.reply_ids)) != len(interpretation.reply_ids):
@@ -145,6 +149,8 @@ def propose_resolution(recovery, context: dict, plan_result: PlanResult, read: C
     snapshot = {"diff_version_id": version["id"], "base_sha": version["base_sha"],
                 "target_sha": version["target_sha"], "head_sha": version["head_sha"],
                 "policy_revision": checked["policy_revision"]}
+    if "policy_context_digest" in checked:
+        snapshot["policy_context_digest"] = checked["policy_context_digest"]
     record = {"schema_version": 1, "id": "pending", "finding_id": finding_id,
               "discussion_id": discussion["id"], "reply_ids": list(interpretation.reply_ids),
               "reply_versions": [{"id": reply_id, "updated_at": notes[reply_id]["updated_at"],
@@ -188,7 +194,8 @@ def record_proposal(repo: ReviewStateRepository, recovery, context: dict, record
             record["git_snapshot"]["target_sha"] != version["target_sha"],
             record["git_snapshot"]["base_sha"] != version["base_sha"],
             record["git_snapshot"]["diff_version_id"] != version["id"],
-            record["git_snapshot"]["policy_revision"] != version["target_sha"])):
+            record["git_snapshot"]["policy_revision"] != version["target_sha"],
+            record["git_snapshot"].get("policy_context_digest") != latest.latest.value.get("project_policy", {}).get("digest"))):
         raise StateError("resolution proposal is stale")
     discussion = next((item for item in context["discussions"] if item["id"] == record["discussion_id"]), None)
     if discussion is None or {note["id"] for note in discussion["notes"][1:]} != set(record["reply_ids"]):
@@ -206,6 +213,8 @@ def record_proposal(repo: ReviewStateRepository, recovery, context: dict, record
         raise StateError("resolution ID reused with different content")
     if latest.latest.snapshot_id != recovery.latest.snapshot_id:
         raise StateError("Review State changed; replan before recording")
+    if "project_policy" in latest.latest.value:
+        verify_project_policy(latest.latest.value["project_policy"])
     value = copy.deepcopy(recovery.latest.value)
     value["iteration"] += 1
     value["parent_snapshot_id"] = recovery.latest.snapshot_id
@@ -245,7 +254,8 @@ def record_human_decision(repo: ReviewStateRepository, project_id: int, mr_iid: 
     if (next((item for item in reversed(recovery.latest.value["resolution_records"])
               if item["finding_id"] == proposal["finding_id"]), None) != proposal or
             proposal["git_snapshot"]["head_sha"] != recovery.latest.value["git_snapshot"]["head_sha"] or
-            proposal["git_snapshot"]["policy_revision"] != recovery.latest.value["git_snapshot"]["policy_revision"]):
+            proposal["git_snapshot"]["policy_revision"] != recovery.latest.value["git_snapshot"]["policy_revision"] or
+            proposal["git_snapshot"].get("policy_context_digest") != recovery.latest.value.get("project_policy", {}).get("digest")):
         raise StateError("proposal is superseded or bound to an older snapshot")
     role, verified_ref = verified_authorities.get(actor_id, (None, None))
     required_role = "risk_owner" if proposal["exception_proposal"] is not None else "reviewer"

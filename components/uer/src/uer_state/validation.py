@@ -8,6 +8,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator, FormatChecker
 
 from .model import ReviewState, StateError
+from .project_policy import validate_project_policy
 
 
 MAX_PAYLOAD_BYTES = 128 * 1024
@@ -32,6 +33,8 @@ def validate_state(value: dict) -> ReviewState:
     errors = sorted(VALIDATOR.iter_errors(value), key=lambda error: str(error.path))
     if errors:
         raise StateError(f"invalid state: {errors[0].message} at {list(errors[0].path)}")
+    if "project_policy" in value:
+        validate_project_policy(value["project_policy"])
     if value["reviewer"]["state_schema_version"] != value["schema_version"]:
         raise StateError("schema versions disagree")
     if value["iteration"] == 1 and value["parent_snapshot_id"] is not None:

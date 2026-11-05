@@ -1,5 +1,7 @@
 # Universal Engineering Reviewer: Phase 2.1 audit handoff
 
+> Historical target-policy audit. The current ordinary MR workflow uses local project-directory policy with fixed Git code snapshots and a verified manifest; see [Interactive Workflow](uer-interactive-workflow.md) and the installed `uer-review` Skill. Explicit target-only resolver mode remains available for historical compatibility.
+
 ## Components and contracts
 
 | Component | Contract | Trust role |

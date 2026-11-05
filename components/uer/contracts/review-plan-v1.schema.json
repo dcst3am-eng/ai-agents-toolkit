@@ -15,7 +15,8 @@
         "base_sha": {"$ref": "#/$defs/sha"}, "start_sha": {"$ref": "#/$defs/sha"},
         "head_sha": {"$ref": "#/$defs/sha"}, "target_head_sha": {"$ref": "#/$defs/sha"},
         "diff_version_id": {"type": "integer", "minimum": 1},
-        "policy_revision": {"$ref": "#/$defs/sha"}
+        "policy_revision": {"$ref": "#/$defs/sha"},
+        "policy_context_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
       }
     },
     "changed_files": {"type": "array", "items": {"$ref": "#/$defs/file"}},

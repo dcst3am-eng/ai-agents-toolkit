@@ -7,7 +7,8 @@ from typing import Mapping, Sequence
 
 from jsonschema import Draft202012Validator, FormatChecker
 
-from uer_state import Recovery
+from uer_state import Recovery, StateError
+from uer_state.project_policy import verify_project_policy
 from .git import ChangedFile, GitReader
 
 
@@ -25,6 +26,7 @@ class PolicySnapshot:
     contract_paths: tuple[str, ...] = ()
     critical_paths: tuple[str, ...] = ()
     normative_paths: tuple[str, ...] = ()
+    project_policy: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -108,7 +110,17 @@ def plan_review(recovery: Recovery, context: dict, repo_path: Path, policy: Poli
         return PlanResult("DIAGNOSTIC", None, ("GitLab snapshot inconsistent",))
     if version["id"] == max(item["id"] for item in context["versions"]) and version["head_sha"] != context["current"]["mr_head_sha"]:
         return PlanResult("DIAGNOSTIC", None, ("latest diff version HEAD disagrees with current MR HEAD",))
-    if policy.provenance != f"git:{policy.revision}" or policy.revision != version["target_sha"]:
+    if policy.project_policy is not None:
+        try:
+            verify_project_policy(policy.project_policy)
+            if Path(policy.project_policy["root"]) != Path(repo_path).resolve():
+                raise StateError("policy root differs from reviewed repository")
+        except StateError as exc:
+            return PlanResult("DIAGNOSTIC", None, ("project policy changed or unavailable: " + str(exc),))
+        expected_provenance = "project_directory:" + policy.project_policy["digest"]
+    else:
+        expected_provenance = f"git:{policy.revision}"
+    if policy.provenance != expected_provenance or policy.revision != version["target_sha"]:
         return PlanResult("DIAGNOSTIC", None, ("policy provenance does not match selected target snapshot",))
     if policy.status not in {"missing", "valid", "invalid", "unavailable", "incompatible"}:
         return PlanResult("DIAGNOSTIC", None, ("invalid policy status",))
@@ -121,7 +133,8 @@ def plan_review(recovery: Recovery, context: dict, repo_path: Path, policy: Poli
     gaps: list[str] = []
     limits: list[str] = []
     risks: list[str] = []
-    checks = ["read complete selected MR diff", "apply policy from selected target SHA",
+    checks = ["read complete selected MR diff",
+              "apply frozen project-directory policy" if policy.project_policy is not None else "apply policy from selected target SHA",
               "trace changed behavior through callers, contracts and tests", "validate every candidate finding"]
     if recovery.status == "INCONCLUSIVE":
         limits.append("previous Review State history is inconclusive: " + "; ".join(recovery.diagnostics))
@@ -189,6 +202,11 @@ def plan_review(recovery: Recovery, context: dict, repo_path: Path, policy: Poli
                 limits.append("selected target tree delta unavailable: " + str(exc))
         else:
             limits.append("selected target tree delta unavailable: Git object missing")
+    policy_context_same = (old is None or
+        old.value.get("project_policy", {}).get("digest") ==
+        (policy.project_policy or {}).get("digest"))
+    if not policy_context_same:
+        reasons.append("project policy context changed")
     if old and old.value["reviewer"]["policy_status"] != policy.status:
         reasons.append("policy interpretation changed")
     if old and old.value["git_snapshot"]["head_sha"] != version["head_sha"] and not git.is_ancestor(old.value["git_snapshot"]["head_sha"], version["head_sha"]):
@@ -223,7 +241,7 @@ def plan_review(recovery: Recovery, context: dict, repo_path: Path, policy: Poli
     actions: list[FindingAction] = []
     if old:
         old_sha = old.value["git_snapshot"]["head_sha"]
-        policy_same = (old.value["git_snapshot"]["target_sha"] == version["target_sha"] and
+        policy_same = (policy_context_same and old.value["git_snapshot"]["target_sha"] == version["target_sha"] and
                        old.value["reviewer"]["policy_status"] == policy.status and
                        not any(_policy_file(path) or path in policy.normative_paths for path in changed_paths))
         reuse_allowed = (policy_same and old.value["reviewer"]["review_mode"] == "git_snapshot" and
@@ -282,7 +300,7 @@ def plan_review(recovery: Recovery, context: dict, repo_path: Path, policy: Poli
     elif binary_delta:
         strategy = "expanded"
         reasons.append("opaque binary delta requires additional inspection")
-    elif risks or any("target" in reason or "ancestor" in reason or "policy interpretation" in reason for reason in reasons):
+    elif risks or any("target" in reason or "ancestor" in reason or "policy interpretation" in reason or "project policy context" in reason for reason in reasons):
         strategy = "expanded"
     else:
         strategy = "targeted"
@@ -292,6 +310,8 @@ def plan_review(recovery: Recovery, context: dict, repo_path: Path, policy: Poli
     checked = {"base_sha": version["base_sha"], "start_sha": version["target_sha"],
                "head_sha": version["head_sha"], "target_head_sha": context["current"]["target_head_sha"],
                "diff_version_id": version["id"], "policy_revision": policy.revision}
+    if policy.project_policy is not None:
+        checked["policy_context_digest"] = policy.project_policy["digest"]
     return PlanResult("READY", ReviewPlan(1, "follow_up" if old else "initial", strategy, checked,
                                           changes, mr_files, target_changes, tuple(actions), tuple(sorted(set(risks))),
                                           tuple(sorted(set(reusable))), tuple(sorted(set(stale))),

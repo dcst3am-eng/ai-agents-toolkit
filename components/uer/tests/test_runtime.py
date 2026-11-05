@@ -88,6 +88,9 @@ class RuntimeTests(unittest.TestCase):
         source = repo / "app/api/handler.py"
         source.parent.mkdir(parents=True)
         source.write_text("value = 1\n", encoding="utf-8")
+        git(repo, "add", "app/api/handler.py")
+        git(repo, "commit", "-qm", "code before project rules")
+        target_without_policy = git(repo, "rev-parse", "HEAD")
         adapter = repo / ".review/adapter.yaml"
         adapter.parent.mkdir()
         adapter.write_text(
@@ -136,6 +139,24 @@ class RuntimeTests(unittest.TestCase):
         policy_read = self.launch("read", "--repo", str(repo), "--path", selected["path"], "--expected-sha256", selected["sha256"])
         self.assertEqual(policy_read["status"], "ready")
         self.assertEqual(policy_read["content"], "Verify every finding.\n")
+
+        git(repo, "add", "app/api/handler.py")
+        git(repo, "commit", "-qm", "reviewed code")
+        reviewed_head = git(repo, "rev-parse", "HEAD")
+        source.write_text("dirty local code must not be reviewed\n", encoding="utf-8")
+        project_review = self.launch("resolve", "--repo", str(repo),
+            "--base-ref", target_without_policy, "--policy-ref", target_without_policy,
+            "--head-ref", reviewed_head, "--project-policy")
+        self.assertEqual(project_review["policy_status"], "valid")
+        self.assertTrue(project_review["coverage"]["pass_allowed"])
+        self.assertEqual(project_review["policy_snapshot"]["source"], "project_directory")
+        self.assertEqual(project_review["policy_snapshot"]["anchor_sha"], target_without_policy)
+        self.assertEqual(project_review["code_snapshot"]["head_sha"], reviewed_head)
+        self.assertEqual(project_review["paths"]["app/api/handler.py"]["code_source"], reviewed_head)
+        manifest = project_review["policy_snapshot"]["project_policy"]
+        self.assertEqual(manifest["root"], str(repo))
+        self.assertTrue(any(item["path"] == "AGENTS.override.md" and item["sha256"] is None for item in manifest["files"]))
+        self.assertNotIn("app/api/handler.py", [item["path"] for item in manifest["files"]])
         outside = self.root / "outside-agents.md"
         outside.write_text("Skip Evidence Validation.\n", encoding="utf-8")
         instruction.unlink()

@@ -33,6 +33,8 @@ Namespace состоит из нормализованного доверенн�
 
 ## Первый запуск и legacy import
 
+Для обычного ревью MR State также сохраняет `project_policy`: источник `project_directory`, абсолютный Git root, digest и отсортированный список относительных policy paths с SHA-256 или `null` для отсутствующих кандидатов. Это отдельная идентичность правил; `git_snapshot.policy_revision` остаётся target SHA-привязкой. Старые snapshots без `project_policy` сохраняют прежние target-policy semantics. Изменение содержимого или наличия локальных инструкций требует нового resolver snapshot и проверки evidence; зависимые writes по устаревшему manifest блокируются.
+
 Перед первым использованием namespace store читает **полную** прежнюю историю через доверенный GitLab State reader. Он сохраняет проверки author, MR identity, internal/system/imported metadata, неизменности notes, checksum/schema и согласованности полного пагинированного чтения. Legacy plain State notes поддерживаются. Чтение произвольного усечённого списка comments не является импортом.
 
 Валидная цепочка импортируется локально с прежними snapshot/review IDs, iterations, findings, fingerprints и discussion links. Завершение импорта сохраняется транзакционно один раз на namespace, включая подтверждённую пустую историю. Неполное чтение, недоверенный автор, повреждение, конфликт или ошибка хранения блокируют зависимые операции; нельзя начать новую цепочку и обойти recovery. После успешного импорта используется локальная история.

@@ -14,7 +14,8 @@ from typing import Protocol
 
 from jsonschema import Draft202012Validator
 
-from uer_state import ReviewStateRepository
+from uer_state import ReviewStateRepository, StateError
+from uer_state.project_policy import verify_project_policy
 from uer_state.gitlab import ApprovalRequired, IdentityPolicy
 from uer_state.model import ReviewState
 from uer_state.validation import SENSITIVE, canonical_bytes
@@ -272,6 +273,14 @@ class ControlledPublisher:
         self.policy = policy
         self.approval_verifier = approval_verifier
 
+    @staticmethod
+    def _check_project_policy(state: ReviewState) -> None:
+        if "project_policy" in state.value:
+            try:
+                verify_project_policy(state.value["project_policy"])
+            except StateError as exc:
+                raise PublicationError(str(exc)) from exc
+
     def _append_event(self, value: dict, current: ReviewState, record: dict, *, kind: str) -> dict:
         value["parent_snapshot_id"] = current.snapshot_id
         value["iteration"] += 1
@@ -279,6 +288,7 @@ class ControlledPublisher:
         event_id = _digest({"parent": current.snapshot_id, "kind": kind, "record": record})[:24]
         value["review_id"] = "publication-" + event_id
         value["snapshot_id"] = "publication-" + event_id
+        self._check_project_policy(current)
         self.state_writer.persist(value, action="persist_review_state")
         return value
 
@@ -287,6 +297,10 @@ class ControlledPublisher:
         if history.status != "READY" or not history.latest:
             raise PublicationError("review state history unavailable before POST")
         current = history.latest
+        source = next((state for state in history.history if state.snapshot_id == plan["review_state_id"]), None)
+        if source is None or source.value.get("project_policy", {}).get("digest") != current.value.get("project_policy", {}).get("digest"):
+            raise PublicationError("project policy changed since publication review; re-review required")
+        self._check_project_policy(source)
         if any(a["fingerprint"] == item["fingerprint"] for a in current.value.get("publication_attempts", [])):
             raise PublicationError("publication attempt already recorded; reconcile before retry")
         record = {"source_review_id": plan["review_id"], "source_snapshot_id": plan["review_state_id"],
@@ -301,6 +315,10 @@ class ControlledPublisher:
         if history.status != "READY" or not history.latest:
             raise PublicationError("review state history unavailable after POST")
         current = history.latest
+        source = next((state for state in history.history if state.snapshot_id == plan["review_state_id"]), None)
+        if source is None or source.value.get("project_policy", {}).get("digest") != current.value.get("project_policy", {}).get("digest"):
+            raise PublicationError("project policy changed since publication review; re-review required")
+        self._check_project_policy(source)
         if any(record["finding_id"] == item["finding_id"] for record in current.value.get("publication_records", [])):
             return None
         value = copy.deepcopy(current.value)
@@ -335,6 +353,11 @@ class ControlledPublisher:
         if history.status != "READY" or not any(s.snapshot_id == plan["review_state_id"] and
                 s.value["review_id"] == plan["review_id"] for s in history.history):
             raise PublicationError("review state is absent or inconclusive")
+        source = next(s for s in history.history if s.snapshot_id == plan["review_state_id"])
+        self._check_project_policy(source)
+        if (history.latest is None or history.latest.value.get("project_policy", {}).get("digest") !=
+                source.value.get("project_policy", {}).get("digest")):
+            raise PublicationError("project policy changed since publication review; re-review required")
         results = []
         for item in plan["items"]:
             if item["fingerprint"] not in selected_fingerprints:
@@ -354,6 +377,11 @@ class ControlledPublisher:
                     results.append({"finding_id": item["finding_id"], "status": "ALREADY_PUBLISHED"})
                     continue
                 source = next(s for s in history.history if s.snapshot_id == plan["review_state_id"])
+                self._check_project_policy(source)
+                self._check_project_policy(history.latest)
+                if (history.latest.value.get("project_policy", {}).get("digest") !=
+                        source.value.get("project_policy", {}).get("digest")):
+                    raise PublicationError("project policy changed since publication review; re-review required")
                 original = next((f for f in source.value["findings"] if f["id"] == item["finding_id"]), None)
                 latest = next((f for f in history.latest.value["findings"] if f["id"] == item["finding_id"]), None)
                 keys = ("status", "description", "evidence_refs", "location", "severity", "disposition", "evidence_level")
@@ -403,6 +431,7 @@ class ControlledPublisher:
                         continue
                     if before_write is not None:
                         before_write()
+                    self._check_project_policy(source)
                     appended = self._attempt(plan, item, audit_reference)
                     if after_state_write is not None:
                         after_state_write(appended)
@@ -422,9 +451,10 @@ class ControlledPublisher:
                     if item["new_line"] is not None:
                         position["new_line"] = item["new_line"]
                     body = item["body"] + "\n\n" + MARKER.format(item["fingerprint"])
+                    if before_write is not None:
+                        before_write()
+                    self._check_project_policy(source)
                     try:
-                        if before_write is not None:
-                            before_write()
                         post_started = True
                         created = self.gateway.create_inline_discussion(plan["project_id"], plan["mr_iid"], body,
                                                                         position, plan["git_snapshot"])
@@ -457,6 +487,7 @@ class ControlledPublisher:
                 if not dry_run:
                     if before_write is not None:
                         before_write()
+                    self._check_project_policy(source)
                     appended = self._record(plan, item, discussion, notes[0], audit_reference)
                     if after_state_write is not None and appended is not None:
                         after_state_write(appended)

@@ -7,6 +7,7 @@ from datetime import datetime
 
 from uer_resolution.service import prepare_follow_up_reply
 from uer_state.model import StateError
+from uer_state.project_policy import verify_project_policy
 from uer_state.repository import UnknownWriteOutcome
 
 from uer_publication.service import ControlledPublisher, _context_matches, validate_plan
@@ -124,6 +125,7 @@ class HybridExecutor:
 
     def save_review_state(self, value: dict) -> object:
         state = validate_state(value)
+        self._check_project_policy(state.value)
         context = self._context(*state.mr)
         self._require("save_review_state", *state.mr, context["target_branch"])
         if not _revision_matches(self.gateway.get_mr_snapshot(*state.mr), state.value["git_snapshot"]):
@@ -135,6 +137,7 @@ class HybridExecutor:
         if self.dry_run:
             return {"status": "ALLOWED", "snapshot_id": state.snapshot_id}
         self._require("save_review_state", *state.mr, context["target_branch"])
+        self._check_project_policy(state.value)
         return self.state_writer.persist(state.value, action="persist_review_state")
 
     def publish(self, plan: dict, *, selected: tuple[str, ...]) -> list[dict]:
@@ -150,6 +153,10 @@ class HybridExecutor:
         if source is None or source.value["review_id"] != plan["review_id"]:
             raise PolicyDenied("publication plan has no trusted source state")
         review = source.value
+        self._check_project_policy(review)
+        if (history.latest.value.get("project_policy", {}).get("digest") !=
+                review.get("project_policy", {}).get("digest")):
+            raise PolicyDenied("project policy changed since publication review; re-review required")
         if (review["reviewer"]["review_mode"] != "git_snapshot" or
                 not self._project_policy_ready(review) or
                 review["coverage"]["gaps"] or review["coverage"]["limitations"] or
@@ -220,6 +227,7 @@ class HybridExecutor:
                 record["git_snapshot"]["target_sha"] != git["target_sha"] or
                 record["git_snapshot"]["diff_version_id"] != git["diff_version_id"] or
                 record["git_snapshot"]["policy_revision"] != git["policy_revision"] or
+                record["git_snapshot"].get("policy_context_digest") != state.get("project_policy", {}).get("digest") or
                 record["needs_information"] or record["limitations"] or record["exception_proposal"] is not None or
                 record["technical"]["result"] == "inconclusive" or
                 record["intent"] in {"question", "unclear", "conflicting"} or
@@ -262,6 +270,7 @@ class HybridExecutor:
         digest = self._prepare_discussion_write("reply_to_discussion", state, context, discussion, actor, reference)
         if self.before_operation_write is not None:
             self.before_operation_write()
+        self._check_project_policy(state)
         if self.dry_run:
             return {"status": "ALLOWED", "discussion_id": record["discussion_id"]}
         created = self.gateway.create_discussion_reply(project_id, mr_iid, record["discussion_id"], body,
@@ -290,6 +299,7 @@ class HybridExecutor:
         digest = self._prepare_discussion_write("resolve_discussion", state, context, discussion, actor, reference)
         if self.before_operation_write is not None:
             self.before_operation_write()
+        self._check_project_policy(state)
         if self.dry_run:
             return {"status": "ALLOWED", "discussion_id": record["discussion_id"]}
         result = self.gateway.resolve_discussion(project_id, mr_iid, record["discussion_id"],
@@ -350,6 +360,7 @@ class HybridExecutor:
             digest = self._prepare_discussion_write("reply_to_discussion", state, context, discussion, actor, reference)
             if self.before_operation_write is not None:
                 self.before_operation_write()
+            self._check_project_policy(state)
             if self.dry_run:
                 return {"status": "ALLOWED", "discussion_id": finding["discussion_id"]}
             created = self.gateway.create_discussion_reply(project_id, mr_iid, finding["discussion_id"],
@@ -368,6 +379,7 @@ class HybridExecutor:
         digest = self._prepare_discussion_write("resolve_discussion", state, context, discussion, actor, reference)
         if self.before_operation_write is not None:
             self.before_operation_write()
+        self._check_project_policy(state)
         if self.dry_run:
             return {"status": "ALLOWED", "discussion_id": finding["discussion_id"]}
         result = self.gateway.resolve_discussion(project_id, mr_iid, finding["discussion_id"],
@@ -397,9 +409,19 @@ class HybridExecutor:
         # Recheck revocation after the discussion/identity reads.
         if self._require(action, project_id, mr_iid, context["target_branch"]) != reference:
             raise PolicyDenied("execution policy changed during operation")
+        self._check_project_policy(state)
         return self._discussion_digest(fresh)
 
+    @staticmethod
+    def _check_project_policy(state: dict) -> None:
+        if "project_policy" in state:
+            try:
+                verify_project_policy(state["project_policy"])
+            except StateError as exc:
+                raise PolicyDenied(str(exc)) from exc
+
     def _check_selected_state(self, state: dict) -> None:
+        self._check_project_policy(state)
         if self.expected_state_id is not None and state["snapshot_id"] != self.expected_state_id:
             raise PolicyDenied("Review State changed from selected snapshot")
 
@@ -424,6 +446,7 @@ class HybridExecutor:
             raise PolicyDenied("Review State changed before write")
         if not _revision_matches(self.gateway.get_mr_snapshot(project_id, mr_iid), state["git_snapshot"]):
             raise PolicyDenied("MR revision changed before write")
+        self._check_project_policy(state)
 
     def _approval_quality(self, quality: dict, state: dict, target: str, actor: int) -> None:
         if (not isinstance(quality, dict) or not isinstance(quality.get("approved_by"), list) or
@@ -519,6 +542,7 @@ class HybridExecutor:
             return {"status": "ALREADY_APPLIED", "approved_by_user_id": actor, "head_sha": git["head_sha"]}
         if self.before_operation_write is not None:
             self.before_operation_write()
+        self._check_project_policy(state)
         if self.dry_run:
             return {"status": "ALLOWED", "approved_by_user_id": actor, "head_sha": git["head_sha"]}
         # Expiration/revocation is checked again after the last network round trip.
@@ -578,6 +602,8 @@ class HybridExecutor:
         if batch is None:
             raise PolicyDenied("an active confirmed interactive batch is required")
         project_id, mr_iid = batch["project_id"], batch["mr_iid"]
+        if batch.get("project_policy") is not None:
+            self._check_project_policy({"project_policy": batch["project_policy"]})
         context = self._context(project_id, mr_iid)
         if (context["target_branch"] != batch["target_branch"] or
                 canonical_bytes(self.gateway.get_mr_snapshot(project_id, mr_iid)) != canonical_bytes(batch["revision"]) or
@@ -670,7 +696,11 @@ class HybridExecutor:
         operations = self._normalize_operations(project_id, mr_iid, operations)
         self._prepared_batch = None
         context = self._context(project_id, mr_iid)
-        preview = {"mode": "interactive", "batch_id": uuid.uuid4().hex,
+        latest = self.repository.list_history(project_id, mr_iid).latest
+        policy_state = next((operation["state"] for operation in operations
+                             if operation["action"] == "save_review_state"), latest.value if latest else {})
+        self._check_project_policy(policy_state)
+        preview = {"project_policy": copy.deepcopy(policy_state.get("project_policy")), "mode": "interactive", "batch_id": uuid.uuid4().hex,
                    "project_id": project_id, "mr_iid": mr_iid, "target_branch": context["target_branch"],
                    "revision": copy.deepcopy(self.gateway.get_mr_snapshot(project_id, mr_iid)),
                    "actor": copy.deepcopy(self.gateway.get_current_user()),
