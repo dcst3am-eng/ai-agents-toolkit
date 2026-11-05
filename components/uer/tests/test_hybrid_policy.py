@@ -285,8 +285,9 @@ class HybridTests(unittest.TestCase):
         gateway = GitLabMcpGateway(lambda name, args: {},
                                    write_call=lambda name, args: writes.append(name),
                                    trusted_context=trusted)
+        with self.assertRaises(PermissionError):
+            gateway.create_mr_note(388, 6236, "note", internal=True)
         for action in (
-            lambda: gateway.create_mr_note(388, 6236, "note", internal=True),
             lambda: gateway.create_inline_discussion(388, 6236, "body", {}, {}),
             lambda: gateway.approve_mr(388, 6236, {}),
             lambda: gateway.create_discussion_reply(388, 6236, "d", "body", {}),

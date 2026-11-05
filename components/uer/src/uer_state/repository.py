@@ -1,5 +1,7 @@
 """Validated review state repository over a note-shaped backend."""
 
+from contextlib import nullcontext
+
 from .codec import encode_note
 from .model import ReviewState, StateError
 from .recovery import Recovery, reconstruct
@@ -35,6 +37,11 @@ class ReviewStateRepository:
         return next((state for state in result.history if state.snapshot_id == snapshot_id), None)
 
     def save_snapshot(self, value: dict) -> ReviewState:
+        transaction = getattr(self.backend, "transaction", nullcontext)
+        with transaction():
+            return self._save_snapshot(value)
+
+    def _save_snapshot(self, value: dict) -> ReviewState:
         state = self.validate_snapshot(value)
         history = self.list_history(*state.mr)
         if history.status == "INCONCLUSIVE":

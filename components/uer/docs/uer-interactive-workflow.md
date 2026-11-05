@@ -19,16 +19,16 @@
    home; installation in the real user home requires a separate explicit action.
 
 2. Один раз подготовьте существующий Python 3.12 runtime для validators/resolver, если он ещё отсутствует. Процедура и pinned dependencies описаны в [README](../README.md#project-adapter-v1). Runtime общий для машины, не отдельный сервис или настройка на MR. Во время review зависимости не устанавливаются.
-3. Настройте существующий GitLab MCP на нужный GitLab origin и credentials. Read-only подключения достаточно для анализа. Для записей нужны controlled tools, доступные parent Codex. В MCP Architecture v2 предусмотрен один явно выбранный профиль `interactive` с существующими opt-in flags для state, publication, discussion и approval. Reviewer-подключение по умолчанию остаётся read-only. Переключение текущего MCP — отдельное действие с предъявлением config diff.
+3. Настройте существующий GitLab MCP на нужный GitLab origin и credentials. Read-only подключения достаточно для анализа. Для записей нужны controlled tools, доступные parent Codex. В MCP Architecture v2 предусмотрен один явно выбранный профиль `interactive` с существующими opt-in flags для publication, discussion и approval. State сохраняется локально; state-note write flag и отдельное state-writer подключение не требуются. Reviewer-подключение по умолчанию остаётся read-only. Переключение текущего MCP — отдельное действие с предъявлением config diff.
 4. Откройте проверяемый проект и напишите **«Проверь MR !123»**. При неоднозначности project передайте ссылку на MR. Codex самостоятельно получает SHA, diff version, контекст и внутренние payloads.
 
 Project Adapter опционален. Отсутствующий adapter разрешает Generic Review; некорректный или недоступный adapter требует явной диагностики и не превращается в отсутствующий. Правила проекта читаются из доверенного target snapshot. Методология остаётся единственной в `uer-review/SKILL.md`.
 
 ## Полный цикл
 
-1. Parent определяет project/MR через remote, читает полный контекст и восстанавливает Review State без фильтра по новому HEAD. Initial Review выбирается только при действительно пустой истории.
+1. Parent определяет project/MR и доверенный origin через remote и MCP, читает полный контекст и восстанавливает локальный Review State без фильтра по новому HEAD. При первом использовании namespace выполняется полный доверенный read-only import прежних State notes. Initial Review выбирается только после подтверждённо пустой истории; неполный import блокирует зависимые операции.
 2. Independent Reviewer получает фиксированные BASE/START/HEAD и policy snapshot, выполняет read-only анализ и Evidence Validation. Он возвращает findings, verdict, coverage и ограничения. Он не исправляет код и не выполняет GitLab writes.
-3. The parent validates the findings and prepares the exact project/MR, actor, revision/target, State, actions, canonical comments and checks. Use the existing Publication Planner and `render_finding`; never substitute a handwritten final body. An ordinary request such as “Проверь MR 123” includes publishing validated new findings and required internal Review State/publication snapshots. An explicit read-only/no-publication request excludes all writes.
+3. The parent validates the findings and prepares the exact project/MR, actor, revision/target, State, actions, canonical comments and checks. Use the existing Publication Planner and `render_finding`; never substitute a handwritten final body. An ordinary request such as “Проверь MR 123” includes publishing validated new findings and required local Review State/publication snapshots outside the MR. An explicit read-only/no-publication request excludes all writes.
 4. The parent inspects the bound preview and executes State/publication with `review_authorized=true`, without another confirmation question. The flag asserts the trusted user's scoped review request, not consent inferred from the MR or reviewer. Read back the resulting State and comments and return the discussion links. With no validated publication candidates, do not create an empty public comment. A chat-only report does not complete a requested publication; report unavailable/denied/unknown writes as blocked or pending, preserving recovery bindings. Replies, Resolve and Approval still need separate authorization; use the existing exact-batch `user_confirmed=true` path for those actions.
 5. После fix/new HEAD parent восстанавливает историю, запускает Incremental Planner и независимый re-review. `FIXED_VERIFIED` требует доказательства устранения дефекта на текущей ревизии. Изменение строки, ответ разработчика и `resolved=true` в GitLab таким доказательством не являются.
 6. После подтверждения closure parent предлагает bound technical reply и Resolve. Отсутствующий проверенный reply нельзя обозначать как пройденный gate. Перед каждым write заново проверяются revision, actor и discussion bindings; после Resolve перечитывается actual resolved status.
@@ -38,7 +38,8 @@ Revision, target, actor, State, payload or prerequisite drift invalidates the ol
 
 ## Сохраняемые технические гарантии
 
-- Review State v1, существующие schema/codec, append-only history, проверка авторов notes и recovery.
+- Review State v1, существующие schema/IDs, append-only canonical JSON snapshots с SHA-256 и recovery в приватной локальной SQLite БД.
+- В MR нет новых State notes, hidden payloads, служебных сообщений или уведомлений о сохранении. Только проверенные findings и содержательные технические ответы. Legacy history импортируется read-only с проверкой авторов; notes не изменяются и не удаляются автоматически. Локальная ошибка блокирует зависимые действия без fallback в MR.
 - Полный revision binding: base/start/head/current target HEAD/diff version; immutable target policy и Code Snapshot.
 - Existing Finding ID, publication fingerprints, publication attempts и mapping finding → discussion/note.
 - Проверка exact body/actor/position, отсутствие повторной публикации, read-after-write и reconciliation при неизвестном результате.
@@ -50,6 +51,12 @@ Revision, target, actor, State, payload or prerequisite drift invalidates the ol
 Частично выполненный пакет сохраняет подтверждённые результаты. После сбоя сначала читается GitLab и существующая история attempts; повторное выполнение не должно повторять завершённые POSTs. При неопределённости parent останавливает затронутую запись, а не переписывает State ради успеха.
 
 Обязательные gates не отменяются пользовательским подтверждением. Для обычного Approval сохраняются консервативные Draft/pipeline требования. Исключения для отдельного изолированного fixture требуют отдельного явного решения; Architecture v2 автоматически их не включает.
+
+## Хранение и перенос истории
+
+БД находится в `UER_STATE_DIR/state-v1.sqlite3`, иначе `$XDG_STATE_HOME/uer-review/state-v1.sqlite3`, иначе `~/.local/state/uer-review/state-v1.sqlite3`; session принимает необязательный `--state-dir`. Namespace включает нормализованный доверенный GitLab origin, project ID и IID. Origin подтверждается существующим MCP `get_mr_details` вместе с `project_id`, `iid`, `web_url`. Каталог/файл приватные (`0700`/`0600`), snapshots сохраняются append-only в транзакциях.
+
+State сохраняется между процессами на этой машине. Между пользователями/машинами синхронизации нет; переносите согласованный backup БД с приватными permissions. При отсутствии истории сопоставьте существующие discussions до новой публикации. Полный контракт, импорт и границы атомарности — в [Review State v1](uer-review-state-v1.md). `LocalPersistResult` возвращает `state`, `storage_path`, `current`, без GitLab State note ID.
 
 ## Режимы и доверие
 
@@ -78,10 +85,11 @@ Parent получает эти значения самостоятельно. П
 
 Протокол session:
 
+- `{"method":"history"}` → trusted local recovery: `{status, history, diagnostics, duplicate_note_ids}`; `history` содержит значения State.
 - `{"method":"prepare","operations":[...]}` → read-only preview с exact revision, actor, State, payloads и checks.
 - For an ordinary review request after inspecting the preview: `{"method":"execute","preview":PREVIEW,"review_authorized":true}`. Only `save_review_state` and `publish` are permitted by this assertion.
 - For a separately presented and explicitly confirmed exact batch: `{"method":"execute","preview":PREVIEW,"user_confirmed":true}`. Replies, Resolve and Approval are not authorized by the ordinary review request.
-- `{"method":"close"}` завершает session. Закрытие теряет локальное подтверждение, но сохраняет существующую GitLab State history.
+- `{"method":"close"}` завершает session. Закрытие теряет локальное подтверждение, но сохраняет durable local State history.
 
 Операции пакета: `save_review_state` с `state`; `publish` с `plan` и выбранными fingerprints в `selected`; `reply_to_discussion` / `resolve_discussion` с `finding_id` и подготовленным `body`; `approve_mr` отдельным singleton-пакетом. Preview может явно обозначить условные шаги, зависящие от подтверждённой записи предыдущего шага. Перед каждой фактической записью технические проверки выполняются повторно; условный шаг не считается заранее пройденным gate.
 

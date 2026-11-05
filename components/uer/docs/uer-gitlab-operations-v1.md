@@ -1,5 +1,7 @@
 # GitLab Review Operations v1 — Phase 3
 
+> Current State persistence uses the [private local SQLite store](uer-review-state-v1.md). Review/publication snapshots stay outside MR; GitLab receives only validated findings and substantive technical replies, with no State notes or save notifications. Legacy pilot notes below remain read-only import evidence. Operation authorization, revision/discussion gates and Approval checks are unchanged.
+
 > Architecture v2: основной сценарий — [Interactive Workflow](uer-interactive-workflow.md). Этот документ сохраняет предыдущий Signed Policy / operator workflow и исторические evidence для [Optional Autonomous Mode](uer-autonomous-mode.md); его криптографические prerequisites не обязательны в интерактивном режиме. Действующие signed contracts и запреты сохраняются.
 
 > Текущие security remediation, точный CE provider и условия переключения приведены в [Phase 3.7 readiness](uer-phase-3.7-readiness.md). Ниже сохранены ранние результаты Phase 3; ограничение CE provider до доработки не является текущим source-backed capability contract.

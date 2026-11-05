@@ -1,10 +1,11 @@
-"""GitLab Notes adapter and controlled state persistence over an injected MCP gateway.
+"""Legacy GitLab Notes reader for migration; remote State persistence is disabled.
 
 The gateway is the existing GitLab MCP capability, not another HTTP client.
-Only explicit writer calls can reach create_mr_note.
+Identity and revision helpers remain shared with the local State writer.
 """
 
 from dataclasses import dataclass
+import re
 from typing import Any, Protocol
 
 from .codec import decode_note
@@ -48,6 +49,7 @@ class GitLabStateBackend:
         self.per_page = per_page
         self.max_pages = max_pages
         self.note_ids: dict[str, int] = {}
+        self.observed_markers: set[tuple[str, str]] = set()
         self.expected_snapshot: dict | None = None
 
     def _state_note(self, raw: dict, project_id: int, mr_iid: int) -> Note:
@@ -81,6 +83,7 @@ class GitLabStateBackend:
         if not _positive_int(project_id) or not _positive_int(mr_iid):
             raise StorageReadError("invalid MR identity")
         self.note_ids = {}
+        self.observed_markers = set()
         notes: list[Note] = []
         seen: set[int] = set()
         manifest: list[dict] = []
@@ -99,6 +102,7 @@ class GitLabStateBackend:
                         raise StorageReadError("duplicate GitLab note ID across pages")
                     seen.add(raw["id"])
                     manifest.append(raw)
+                    self.observed_markers.update(re.findall(r"<!-- UER-(PUB|RES)/v1:([^\s<>]+) -->", raw["body"]))
                     if "UER-STATE/v" not in raw["body"]:
                         continue
                     exact = self.gateway.get_mr_note(project_id, mr_iid, raw["id"])
@@ -144,39 +148,7 @@ class GitLabStateBackend:
         raise StorageReadError("notes verification page limit reached")
 
     def create_note(self, project_id: int, mr_iid: int, body: str) -> Note:
-        if self.expected_snapshot is None:
-            raise ApprovalRequired("state write requires controlled writer")
-        gateway: GitLabWriteGateway = self.gateway  # type: ignore[assignment]
-        try:
-            current = gateway.get_mr_snapshot(project_id, mr_iid)
-            if any(current.get(key) != self.expected_snapshot.get(key) for key in
-                   ("project_id", "mr_iid", "head_sha", "target_branch_head_sha",
-                    "base_sha", "start_sha", "diff_version_id")):
-                raise StateError("MR changed before state POST")
-        except StateError:
-            raise
-        except (AttributeError, KeyError, ValueError, TypeError, RuntimeError, OSError) as exc:
-            raise StateError(f"MR SHA unavailable before POST: {exc}") from exc
-        try:
-            response = gateway.create_mr_note(project_id, mr_iid, body, internal=True)
-            if not isinstance(response, dict) or not _positive_int(response.get("id")):
-                raise UnknownWriteOutcome("GitLab POST did not return a note ID")
-            exact = gateway.get_mr_note(project_id, mr_iid, response["id"])
-            if any(exact.get(key) != response.get(key) for key in
-                   ("id", "body", "internal", "project_id", "noteable_iid", "updated_at")):
-                raise UnknownWriteOutcome("created note differs from read-after-write result")
-            intended = decode_note(body)
-            actual = decode_note(exact.get("body", ""))
-            if intended is None or actual is None or canonical_bytes(intended.value) != canonical_bytes(actual.value):
-                raise UnknownWriteOutcome("created note payload differs from intended snapshot")
-            note = self._state_note(exact, project_id, mr_iid)
-            return note
-        except UnknownWriteOutcome:
-            raise
-        except (StorageReadError, StateError) as exc:
-            raise UnknownWriteOutcome(f"created note could not be verified: {exc}") from exc
-        except (AttributeError, KeyError, ValueError, TypeError, RuntimeError, OSError) as exc:
-            raise UnknownWriteOutcome(f"GitLab POST outcome cannot be verified: {exc}") from exc
+        raise ApprovalRequired("MR state notes are disabled; use local Review State storage")
 
 
 @dataclass(frozen=True)
@@ -258,34 +230,4 @@ class GitLabStateWriter:
                 current["diff_version_id"] == reviewed["diff_version_id"])
 
     def persist(self, value: dict, *, action: str) -> PersistResult:
-        if action != "persist_review_state":
-            raise ApprovalRequired("explicit persist_review_state action required")
-        state = validate_state(value)
-        user_id = self.policy.authorize("state_writer", state.mr[0], self.gateway)
-        if user_id not in self.backend.trusted_author_ids:
-            raise ApprovalRequired("writer identity is not a trusted state author")
-        current = self._snapshot(state)
-        history = self.repository.list_history(*state.mr)
-        if history.status == "INCONCLUSIVE":
-            raise StateError("cannot write to inconclusive history: " + "; ".join(history.diagnostics))
-        existing = next((s for s in history.history if s.snapshot_id == state.snapshot_id), None)
-        if existing:
-            if canonical_bytes(existing.value) != canonical_bytes(state.value):
-                raise StateError("snapshot ID already has different content")
-            return PersistResult(existing, self.backend.note_ids[state.snapshot_id],
-                                 self._matches_review(current, state))
-        if not self._matches_review(current, state):
-            raise StateError("reviewed MR revision differs from current GitLab revision")
-        self.backend.expected_snapshot = current
-        try:
-            saved = self.repository.save_snapshot(state.value)
-        finally:
-            self.backend.expected_snapshot = None
-        note_id = self.backend.note_ids.get(state.snapshot_id)
-        if note_id is None:
-            raise UnknownWriteOutcome("saved snapshot has no verified GitLab note ID")
-        try:
-            after = self._snapshot(state)
-        except StateError:
-            return PersistResult(saved, note_id, None)
-        return PersistResult(saved, note_id, self._matches_review(after, state))
+        raise ApprovalRequired("MR state notes are disabled; use local Review State storage")

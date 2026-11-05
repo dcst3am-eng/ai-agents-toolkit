@@ -131,17 +131,7 @@ class GitLabMcpGateway:
             raise StorageReadError(f"MCP note unavailable: {exc}") from exc
 
     def create_mr_note(self, project_id: int, mr_iid: int, body: str, *, internal: bool) -> dict:
-        if internal is not True or self.write_call is None or self.trusted_context is None or \
-                "state_writer" not in self.trusted_context.allowed_operations or \
-                (project_id, mr_iid) != (self.trusted_context.project_id, self.trusted_context.mr_iid):
-            raise UnknownWriteOutcome("internal note writer capability is unavailable")
-        try:
-            return self._decode(self.write_call("create_mr_internal_note", {
-                "projectId": str(project_id), "mrIid": mr_iid, "body": body,
-                "internal": True, "confirm": True,
-            }))
-        except StorageReadError as exc:
-            raise UnknownWriteOutcome("MCP POST outcome is unknown; reconcile notes before retrying") from exc
+        raise PermissionError("MR state notes are disabled; use local Review State storage")
 
     def _context(self) -> TrustedContext:
         if self.trusted_context is None:

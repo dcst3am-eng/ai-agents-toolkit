@@ -216,7 +216,8 @@ class AllowedLifecycleTests(unittest.TestCase):
         # Actual approval assembly has no discussion writer connection. Its configured
         # actor still identifies previously verified technical replies, without write rights.
         assembled=build_hybrid_executor(envelope=hybrid.signed(h.policy),verification_key=hybrid.KEY,
-            project_id=388,mr_iid=6236,actor_id=83,read_call=lambda *args: {},
+            project_id=388,mr_iid=6236,actor_id=83,
+            read_call=lambda *args: {'content': [{'type': 'text', 'text': '{"project_id":388,"iid":6236,"references":{"full":"team/app!6236"},"web_url":"https://gitlab.example.test/team/app/-/merge_requests/6236"}'}]},
             state_write_call=lambda *args: {},publisher_write_call=lambda *args: {},approver_write_call=lambda *args: {})
         executor.identity_policy=assembled.identity_policy
         self.assertEqual(executor.approve_mr(388,6236)['status'],'EXECUTED_VERIFIED')

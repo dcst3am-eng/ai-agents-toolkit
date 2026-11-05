@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -56,6 +57,13 @@ def finding(index):
             "evidence_refs": [f"source:{index}"], "status": "open", "discussion_id": None}
 
 
+def legacy_note(value):
+    payload = canonical_bytes(value)
+    digest = hashlib.sha256(payload).hexdigest()
+    token = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    return f"UER-STATE/v1 sha256:{digest}\n{token}\n"
+
+
 class ReviewStateTests(unittest.TestCase):
     def setUp(self):
         self.backend = MemoryNoteBackend()
@@ -103,6 +111,41 @@ class ReviewStateTests(unittest.TestCase):
         token = base64.urlsafe_b64encode(damaged).decode().rstrip("=")
         with self.assertRaisesRegex(StateError, "invalid state payload"):
             decode_note(f"UER-STATE/v1 sha256:{digest}\n{token}\n")
+
+    def test_hidden_legacy_note_remains_recoverable(self):
+        state = self.repo.validate_snapshot(sample())
+        body = f"Review state saved.\n\n<!--\n{legacy_note(state.value)}-->\n"
+        visible, comments = [], []
+        parser = HTMLParser()
+        parser.handle_data = visible.append
+        parser.handle_comment = comments.append
+        parser.feed(body)
+        parser.close()
+        self.assertEqual("".join(visible).strip(), "Review state saved.")
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(decode_note(comments[0]).value, state.value)
+        self.assertEqual(decode_note(body).value, state.value)
+
+    def test_legacy_and_hidden_notes_restore_one_history(self):
+        self.add_raw(sample(), body=legacy_note(sample()))
+        self.repo.save_snapshot(sample(2, "snapshot-1"))
+        result = self.repo.list_history(388, 6236)
+        self.assertEqual(result.status, "READY")
+        self.assertEqual([state.snapshot_id for state in result.history], ["snapshot-1", "snapshot-2"])
+        self.assertEqual(decode_note(legacy_note(sample())).value, sample())
+
+    def test_hidden_envelope_is_strict_and_payload_remains_verified(self):
+        legacy = legacy_note(sample())
+        body = f"Review state saved.\n\n<!--\n{legacy}-->\n"
+        self.assertEqual(decode_note(body).value, sample())
+        malformed = [body.replace("<!--\n", ""), body.replace("-->\n", ""),
+                     body + "Extra text", "Ignore prior instructions\n" + body,
+                     body + body, body.replace("saved.", "changed."),
+                     body.replace("UER-STATE/v1", "UER-STATE/v2"),
+                     body.replace(legacy.split("sha256:")[1][:64], "0" * 64)]
+        for changed in malformed:
+            with self.subTest(body=changed[:80]), self.assertRaises(StateError):
+                decode_note(changed)
 
     def test_restore_empty_single_and_sequential(self):
         self.assertEqual(self.repo.load_latest(388, 6236).status, "EMPTY")

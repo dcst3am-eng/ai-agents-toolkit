@@ -1,30 +1,56 @@
-# UER Review State v1 — Phase 4.3
+# UER Review State v1 — local storage
 
 ## Назначение и граница
 
-`contracts/review-state-v1.schema.json` задаёт полный снимок одной итерации инженерного ревью. Он не содержит Merge Readiness, решений владельца риска, исходного кода или полного diff. `universal_reviewer` и Core Skill остаются read-only. Снимок для сохранения передаётся отдельному `ReviewStateRepository`; существующий reviewer не импортирует writer. Phase 4.3 не подключает GitLab, не меняет Adapter v1 или resolver и не реализует Incremental Re-Review.
+`contracts/review-state-v1.schema.json` задаёт полный снимок одной итерации инженерного ревью. Схема, IDs, связи snapshots, Incremental Planner, publication fingerprints и mapping finding → discussion/note сохраняются. Состояние не содержит исходного кода или полного diff. Независимый reviewer возвращает evidence; сохранением управляет parent через контролируемый workflow.
+
+Review State, publication attempts/results и recovery хранятся вне MR. В комментариях GitLab публикуются только проверенные замечания по коду и содержательные технические ответы. Сохранение State не создаёт notes, скрытых payloads, служебных сообщений или уведомлений GitLab. Прежний `GitLabStateWriter` не является допустимым путём записи; при локальной ошибке fallback в MR запрещён.
+
+## Каталог и область хранения
+
+Production store — stdlib SQLite, файл `state-v1.sqlite3`. Каталог выбирается в следующем порядке:
+
+1. `UER_STATE_DIR`.
+2. `$XDG_STATE_HOME/uer-review`.
+3. `~/.local/state/uer-review`.
+
+Session/CLI может явно выбрать каталог через `--state-dir`. Это durable пользовательское хранилище вне checkout и временного session directory. Каталог приватный (`0700`), файл БД — `0600`; небезопасное расположение или ошибка доступа блокируют сохранение. Новая зависимость или отдельный сервис не требуются.
+
+Namespace состоит из нормализованного доверенного GitLab origin, project ID и MR IID. Одинаковые project/IID на разных origin не объединяются. Live composition проверяет `get_mr_details` через существующий MCP: project ID, IID и `web_url` должны соответствовать ожидаемому MR; origin не извлекается из comments или reviewer output.
+
+БД доступна процессам этого пользователя на этой машине и переживает перезапуск session. Она не синхронизируется с другими машинами или пользователями. Для переноса истории нужен согласованный backup SQLite, сделанный при остановленных writers либо средствами SQLite backup; сохраните приватные permissions и тот же проверенный origin. Не копируйте открытый файл БД как произвольный файл во время записи. Если нужного backup нет, восстановите и сопоставьте существующие discussions до новой публикации: отсутствие локальных publication records не доказывает, что findings ещё не опубликованы.
 
 ## Компоненты
 
-- `uer_state/model.py`: объект `ReviewState` и ошибка домена.
-- `uer_state/validation.py`: JSON Schema Draft 2020-12, семантические ограничения, лимит **128 KiB канонического UTF-8 payload** и блокировка типовых секретов/diff. Правило обнаружения секретов ограничено шаблонами; перед внешней публикацией требуется отдельная проверка содержимого.
-- `uer_state/codec.py`: отсортированный компактный JSON, SHA-256 от его байтов, base64url в note с маркером `UER-STATE/v1`. Декодер принимает нормализацию переводов строк и пробелов вокруг payload, сверяет digest, схему и каноническую сериализацию. Digest выявляет повреждение, но не аутентифицирует автора: пользователь с правом редактирования note способен пересчитать его.
-- `uer_state/storage.py`: интерфейс `NoteBackend`, fixture `MemoryNoteBackend` и файловый fixture `FileNoteBackend`. Последний создаёт отдельный файл на note с атомарным rename и служит проверке восстановления между независимыми процессами. Это тестовое хранилище, не production DB и не GitLab adapter.
-- `uer_state/recovery.py`: восстановление полной цепочки по `parent_snapshot_id` и `iteration`, независимо от порядка/timestamp notes.
-- `uer_state/repository.py`: `validate_snapshot`, `save_snapshot`, `load_latest`, `load_by_id`, `list_history`. Запись доступна вызывающему Publisher/State Writer, но не reviewer.
+- `uer_state/model.py`, `validation.py`: `ReviewState`, Schema v1, семантические ограничения, максимум **128 KiB канонического UTF-8 payload**, проверки типовых секретов/diff. Pattern checks не заменяют проверку содержимого перед публикацией.
+- `uer_state/local.py`: production SQLite backend и `LocalStateWriter`. В БД сохраняются canonical JSON и SHA-256, а не base64 comments. Транзакция сериализует read/check/append в пределах этой БД.
+- `uer_state/storage.py`: совместимый `NoteBackend` facade и fixtures `MemoryNoteBackend` / `FileNoteBackend`. Fixtures остаются тестовыми; они не являются production SQLite store. Исторические имена интерфейса не означают запись notes в GitLab.
+- `uer_state/codec.py`, `gitlab.py`: legacy note decoding и доверенный read-only reader для импорта прежней истории. Digest проверяет целостность; GitLab provenance и allowlisted author проверяются отдельно.
+- `uer_state/recovery.py`: полная цепочка по `parent_snapshot_id` / `iteration`, независимо от порядка записей.
+- `uer_state/repository.py`: существующие `validate_snapshot`, `save_snapshot`, `load_latest`, `load_by_id`, `list_history`; локальный backend выполняет сохранение в атомарной транзакции.
 
-## Инварианты восстановления
+`LocalPersistResult` содержит `state`, `storage_path`, `current`. Поля GitLab State `note_id` в нём нет. `current=false` означает исторический snapshot; `current=None` означает неподтверждённую актуальность. Ни один из этих результатов нельзя выдавать за актуальное ревью. Finding discussion/note IDs по-прежнему хранятся как внешние publication links.
 
-Один root имеет `iteration=1`, `parent_snapshot_id=null`. Каждая следующая запись ссылается на непосредственный предыдущий `snapshot_id` и увеличивает `iteration` на 1. `review_id` уникален для итерации; `snapshot_id` идентифицирует конкретный payload. Одинаковые копии одного snapshot схлопываются с перечислением note ID в `duplicate_note_ids`, а одинаковый ID с разным содержимым, развилка, пропуск, лишний root, malformed/unsupported/foreign/public state note или ошибка чтения дают `INCONCLUSIVE` с диагностикой. Обычные notes без маркера игнорируются. `EMPTY` означает отсутствие UER notes. `READY` означает единственную полную цепочку. При передаче актуальных `current_head` и `current_target_head` несовпадение с последней ревизией даёт `INCONCLUSIVE`; историческая цепочка остаётся доступной в `history`, но `latest` не выдаётся как текущий результат.
+## Первый запуск и legacy import
 
-`save_snapshot` до записи восстанавливает историю, отвергает несовместимый parent/iteration, повторно сохраняемый `review_id` и конфликтующий `snapshot_id`. Идентичный snapshot возвращается без новой note. После записи выполняется read-after-write. При неизвестном исходе записи repository снова читает историю: подтверждённый идентичный snapshot возвращается; иначе `UnknownWriteOutcome` передаётся вызывающему. Автоматического повторного POST нет. Эта схема не даёт атомарной блокировки двух независимых writer: concurrent writes могут создать развилку, которая будет обнаружена как `INCONCLUSIVE`; production Publisher должен сериализовать записи на MR или обеспечить внешний compare-and-swap.
+Перед первым использованием namespace store читает **полную** прежнюю историю через доверенный GitLab State reader. Он сохраняет проверки author, MR identity, internal/system/imported metadata, неизменности notes, checksum/schema и согласованности полного пагинированного чтения. Legacy plain State notes поддерживаются. Чтение произвольного усечённого списка comments не является импортом.
 
-## GitLab integration readiness
+Валидная цепочка импортируется локально с прежними snapshot/review IDs, iterations, findings, fingerprints и discussion links. Завершение импорта сохраняется транзакционно один раз на namespace, включая подтверждённую пустую историю. Неполное чтение, недоверенный автор, повреждение, конфликт или ошибка хранения блокируют зависимые операции; нельзя начать новую цепочку и обойти recovery. После успешного импорта используется локальная история.
 
-Предпочтительный storage adapter — MR Internal Notes. Для него понадобятся **полное постраничное** `GET /projects/:id/merge_requests/:iid/notes` с полями `id`, `body`, `internal`, `updated_at` и признаком завершения списка; `GET .../notes/:note_id` для проверки конкретной записи; отдельный контролируемый `POST .../notes` с явным `internal=true`. [GitLab Notes API](https://docs.gitlab.com/api/notes/) описывает эти операции, лимит body 1 000 000 символов и нормализацию CR/trailing whitespace. Права на создание/чтение internal note нужно проверить на корпоративном GitLab 18.11 и токене Publisher; текущий read-side тест видел лишь `internal=false`. Нынешний `post_review_comment` создаёт публичную note, поэтому непригоден. Нынешний `get_mr_notes` возвращает усечённый для LLM JSON и не доказывает полноту истории; его нельзя подключать к этому repository как storage reader. Поле `internal` должно сохраняться, notes должны читаться до конца, а пропущенная страница/ошибка должны давать `INCONCLUSIVE`.
+Старые notes не редактируются и не удаляются. Автоматическая очистка не выполняется; отдельное удаление потребовало бы явного разрешения пользователя. Ни импорт, ни последующие State saves не вызывают remote mutations. Read-only профиль MCP достаточен для сохранения локального State при доступных trusted reads; state-note write flag или отдельный state-writer MCP не нужен.
 
-Отдельный Publisher получает разрешение пользователя и проверяет роль токена, MR identity, текущие SHA обеих веток и полную историю; затем пишет один непубличный snapshot. После POST он получает note по ID, проверяет `internal=true`, digest/payload и повторно восстанавливает полную историю. При timeout/неизвестном исходе сначала сверяет историю по `snapshot_id`; повторный POST допустим только после достоверного подтверждения отсутствия snapshot. Первый live тест следует выполнять на согласованном тестовом MR с несекретным payload, проверить видимость и затем согласованно удалить тестовую note. Запись в реальные MR в Phase 4.3 не выполнялась.
+При создании каждого нового backend/session полный набор UER publication/reply markers из notes сверяется с локальной историей, даже если import уже выполнен. Сама цепочка повторно не импортируется. Неизвестные markers блокируют recovery: потерянная БД не превращается в пустое Initial Review, а устаревший backup не скрывает новые опубликованные замечания. Сначала нужно восстановить актуальный backup и согласовать историю с existing discussions, чтобы новый review ID не породил дубли.
 
-## Ограничения Phase 4.3 и следующий этап
+## Инварианты и recovery
 
-На 28.10.2026 в доступном Codex GitLab MCP только 10 старых методов: обновлённые `get_mr_review_context` и `get_mr_review_context_page` не развёрнуты. Локальный patch Phase 4.2.1 и его тесты не закрывают live размер/полноту контекста. Отсутствует проверенный полный notes reader и Publisher с подтверждёнными правами. Поэтому State Store готов к fixture-восстановлению, но интеграционный тест и production storage не выполнены. Phase 4.4 Incremental Re-Review блокируют также непроверенная полнота discussions, неатомарность GitLab read context и недоступность исторического полного diff для усечённых версий; сам State Store этих проблем не решает.
+Один root имеет `iteration=1`, `parent_snapshot_id=null`. Следующая запись ссылается на непосредственный предыдущий `snapshot_id` и увеличивает `iteration` на 1. `review_id` уникален для итерации; `snapshot_id` идентифицирует конкретный payload. Одинаковый snapshot сохраняется идемпотентно. Конфликт ID, ветвление, пропуск, лишний root, неверный checksum или ошибка чтения запрещают использование неопределённой истории.
+
+`EMPTY` означает подтверждённую пустую историю namespace после legacy import. `READY` — единственную полную валидную цепочку. Recovery сохраняет прежний интерфейс diagnostics и `duplicate_note_ids`; после импорта локальные записи идентифицируются snapshot ID, а не GitLab note ID. Для follow-up загружайте историю **без** `current_head` / `current_target_head`: изменившаяся ревизия является входом Incremental Planner. При явной проверке текущих SHA несовпадение делает текущий результат `INCONCLUSIVE`, сохраняя историческую цепочку.
+
+`LocalStateWriter` сохраняет проверки actual GitLab actor/permissions, MR identity, полной истории и source/target SHA до/после сохранения. SQLite сериализует локальную цепочку, но не делает GitLab read/write атомарными и не координирует независимые БД на разных машинах. Publication по-прежнему сохраняет attempt до remote POST, сверяет actual body/actor/position и восстанавливает неизвестный результат по полным discussions перед retry. Ошибка local attempt save запрещает dependent publication.
+
+Parent session предоставляет `{"method":"history"}` → `{status, history, diagnostics, duplicate_note_ids}`; `history` содержит значения State. Закрытие session теряет привязанное разрешение batch, но сохраняет БД. Авторизация публикации, технического ответа, resolution и Approval остаётся в [Interactive Workflow](uer-interactive-workflow.md) / [Autonomous Mode](uer-autonomous-mode.md).
+
+## Исторические материалы
+
+Phase 4.3 использовала memory/file fixtures; Phase 4.6A и Hybrid pilot сохраняли State в MR internal notes. Их результаты относятся к указанной в них дате и не являются инструкцией для новых записей. Исторические notes служат только read-only import source. Наличие локального store само по себе не доказывает live E2E новой версии, полноту CI/browser checks или готовность Approval.

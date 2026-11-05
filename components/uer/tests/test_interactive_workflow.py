@@ -229,6 +229,11 @@ class InteractiveFactoryTests(unittest.TestCase):
         calls = []
         def mcp(name, args):
             calls.append(name)
+            if name == 'get_mr_details':
+                import json
+                return {'content': [{'type': 'text', 'text': json.dumps({'project_id': 388, 'iid': 6236,
+                    'references': {'full': 'team/app!6236'},
+                    'web_url': 'https://gitlab.example.test/team/app/-/merge_requests/6236'})}]}
             if name == 'get_gitlab_write_context':
                 import json
                 return {'content': [{'type': 'text', 'text': json.dumps({'source': 'gitlab-api', 'checked_at': datetime.now(timezone.utc).isoformat(),
@@ -252,7 +257,9 @@ class ConnectedInteractiveTests(unittest.TestCase):
         command = [sys.executable, '-u', str(Path(__file__).parent / 'fixtures/interactive_mcp_server.py')]
         h = hybrid.HybridTests(); h.setUp(); plan = h.plan()
         operation = {'action': 'publish', 'plan': plan, 'selected': [plan['items'][0]['fingerprint']]}
-        with connected_interactive_executor(command=command, project_id=388, mr_iid=6236) as executor:
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory, connected_interactive_executor(
+                command=command, project_id=388, mr_iid=6236, state_root=Path(directory)) as executor:
             preview = executor.prepare_batch(388, 6236, [operation])
             self.assertEqual(len(executor.repository.list_history(388, 6236).history), 1)
             with self.assertRaises(PolicyDenied): executor.execute_batch(preview)
@@ -313,7 +320,8 @@ class InteractiveBoundaryTests(unittest.TestCase):
     def test_explicit_autonomous_factory_preserves_signed_scope_and_denials(self):
         executor = build_executor(mode='autonomous', project_id=388, mr_iid=6236,
             envelope=hybrid.signed(self.h.policy), verification_key=hybrid.KEY, actor_id=83,
-            read_call=lambda *args: {}, state_write_call=lambda *args: {}, publisher_write_call=lambda *args: {})
+            read_call=lambda *args: {'content': [{'type': 'text', 'text': '{"project_id":388,"iid":6236,"references":{"full":"team/app!6236"},"web_url":"https://gitlab.example.test/team/app/-/merge_requests/6236"}'}]},
+            state_write_call=lambda *args: {}, publisher_write_call=lambda *args: {})
         self.assertEqual(executor.mode, 'autonomous')
         with self.assertRaises(PolicyDenied):
             executor._require('publish_required_finding', 388, 6236, self.h.gateway.source['target_branch'])

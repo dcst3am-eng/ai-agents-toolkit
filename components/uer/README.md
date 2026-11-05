@@ -8,7 +8,7 @@
 
 Для прямого импорта пакетов используйте подготовленный Python runtime с `PYTHONPATH=/absolute/path/to/ai-agents-toolkit/components/uer/src`. Команды `components/uer/scripts/uer_*.py` сами подготавливают пути импорта и запускаются по абсолютному пути из любого рабочего каталога. Старые пути `scripts/uer_*.py` удалены; обновите отдельно сохранённые команды оператора. Перенос не изменяет private operator configuration или пользовательский home.
 
-Файл зависимостей сохранил байты и hash, поэтому совместимый подготовленный runtime не требует пересоздания. Исторические документы `uer-phase-*`, evaluation reports и patches сохраняют команды и результаты на указанную в них дату; актуальные команды приведены здесь и в Hybrid Lifecycle.
+Файл зависимостей сохранил байты и hash, поэтому совместимый подготовленный runtime не требует пересоздания. Исторические документы `uer-phase-*`, evaluation reports и patches сохраняют команды и результаты на указанную в них дату; актуальные команды приведены здесь и в Interactive Workflow; Hybrid pilot commands являются историческими.
 
 ## Архитектура первой версии
 
@@ -19,7 +19,7 @@
 | Project Adapter | `.review/adapter.yaml` в проверяемом проекте | Декларативные правила проекта по схеме Adapter v1; при отсутствии работает Generic Review |
 | Project Instructions | `AGENTS.md` / `AGENTS.override.md` в проверяемом проекте | Применимые инструкции от корня до каталогов проверяемых файлов |
 
-GitLab lifecycle включает append-only Review State, Incremental Re-Review, Evidence Validation и контролируемые публикацию, ответ и закрытие обсуждения. Родительский workflow управляет GitLab, независимый reviewer анализирует код read-only. Принятая модель и ограничения описаны в [Hybrid GitLab Lifecycle](docs/uer-hybrid-gitlab-lifecycle-v1.md), формат комментариев — в [GitLab comment format](docs/uer-gitlab-comment-format.md). Это не авторизация на approve, merge или принятие риска.
+GitLab lifecycle включает append-only Review State, Incremental Re-Review, Evidence Validation и контролируемые публикацию, ответ и закрытие обсуждения. Родительский workflow управляет GitLab, независимый reviewer анализирует код read-only. Текущая модель и ограничения описаны в [Interactive Workflow](docs/uer-interactive-workflow.md), исторический pilot — в [Hybrid GitLab Lifecycle](docs/uer-hybrid-gitlab-lifecycle-v1.md), формат комментариев — в [GitLab comment format](docs/uer-gitlab-comment-format.md). Это не авторизация на approve, merge или принятие риска.
 
 Роль агента лишь требует явно открыть `$uer-review` и соблюдать запреты. Методология и формат Engineering Report находятся в Skill, чтобы не поддерживать две копии правил. Если Skill не загрузился, агент должен завершить ревью с `Inconclusive`.
 
@@ -35,7 +35,7 @@ Local Worktree Review (`--worktree` и отдельный `read`) — **Experime
 
 В чате обычного проекта Codex Desktop напишите **«Проверь MR <IID>»**. Установленный `uer-review` определяет GitLab project по remote, получает SHA и полный контекст через MCP, загружает доверенную политику target, восстанавливает State и запускает существующего `universal_reviewer` для Initial или Incremental Review. SHA, diff version и внутренние JSON подготавливает родительский workflow. При неоднозначном project достаточно ссылки на MR. Для ревью диапазона Git без MR по-прежнему нужны фиксированные полные BASE/TARGET/HEAD.
 
-The default is the **Interactive Review Workflow**. An ordinary MR-review request includes parent-owned publication of validated new findings in the canonical UER format and required Review State writes, without another publication confirmation. Explicit read-only requests exclude all writes. The parent uses the controlled, revision-bound executor and returns verified discussion links; replies, resolution and Approval require separate authorization. The reviewer remains read-only. State history, SHA binding, Evidence Validation, Quality Gates, idempotency and read-after-write are preserved. HMAC keys, grants, a separate Policy Owner, envelopes and Operator CLI are not required for this mode.
+The default is the **Interactive Review Workflow**. An ordinary MR-review request includes parent-owned publication of validated new findings in the canonical UER format and required local Review State writes outside the MR, without another publication confirmation. Explicit read-only requests exclude all writes. The parent uses the controlled, revision-bound executor and returns verified discussion links; replies, resolution and Approval require separate authorization. The reviewer remains read-only. State history, SHA binding, Evidence Validation, Quality Gates, idempotency and read-after-write are preserved. HMAC keys, grants, a separate Policy Owner, envelopes and Operator CLI are not required for this mode.
 
 Полный цикл, минимальная установка, capability checks и границы подтверждений — в [Interactive Workflow](docs/uer-interactive-workflow.md). [Autonomous Mode](docs/uer-autonomous-mode.md) опционален и сохраняет существующие Signed Policy, scope/expiry и deny semantics. Отказ policy не вызывает Interactive fallback. Approve требует отдельного разрешения после gates; Merge не входит в workflow. Реальные writes новой интерактивной версии ещё не проверялись; настройка Skill сама по себе не переключает MCP и не запускает E2E.
 
@@ -60,6 +60,12 @@ from file-content validation.
 
 В проверенной версии CLI `0.164.0-alpha.11.1` обычный запуск обнаружил репозиторную роль. Запуск с `--ignore-user-config` без временной регистрации через `-c agents.universal_reviewer.config_file=...` вернул `unknown agent_type`; этот режим не проверялся как способ установки.
 
+
+## Review State вне MR
+
+Production store — приватная локальная SQLite БД с append-only canonical JSON snapshots и SHA-256. Путь: `UER_STATE_DIR/state-v1.sqlite3`, иначе `$XDG_STATE_HOME/uer-review/state-v1.sqlite3`, иначе `~/.local/state/uer-review/state-v1.sqlite3`. Session/CLI принимает `--state-dir`. Namespace связывает проверенные GitLab origin, project ID и MR IID. Это хранилище пользователя на одной машине, без синхронизации; для переноса нужен согласованный backup БД.
+
+При первом использовании импортируется полная доверенная legacy State history read-only. Старые notes не редактируются и не удаляются автоматически. Ошибка импорта или локального сохранения блокирует зависимые операции без fallback в GitLab notes. Локальный save не требует state-note write flag или нового MCP подключения и не создаёт служебных comments/notifications. В MR остаются только проверенные findings и содержательные технические ответы. `MemoryNoteBackend` и `FileNoteBackend` остаются fixtures. Детали recovery, permissions и переноса — в [Review State v1](docs/uer-review-state-v1.md).
 
 ## Проверка
 

@@ -100,13 +100,12 @@ class HybridExecutor:
             batch = self._active_batch
             if batch is None or (project_id, mr_iid, target) != (batch["project_id"], batch["mr_iid"], batch["target_branch"]):
                 raise PolicyDenied("an active confirmed interactive batch is required")
-            needed_tool = {"save_review_state": "create_mr_internal_note",
-                           "publish_required_finding": "create_mr_inline_discussion",
+            needed_tool = {"publish_required_finding": "create_mr_inline_discussion",
                            "publish_recommendation": "create_mr_inline_discussion",
                            "reply_to_discussion": "create_mr_discussion_reply",
                            "resolve_discussion": "resolve_mr_discussion",
                            "approve_mr": "approve_mr_revision_checked"}.get(action)
-            if self.interactive_write_tools is not None and needed_tool not in self.interactive_write_tools:
+            if needed_tool is not None and self.interactive_write_tools is not None and needed_tool not in self.interactive_write_tools:
                 raise PolicyDenied("required controlled MCP capability is unavailable")
             if action == "approve_mr" and (project_id, mr_iid) == (388, 6249):
                 raise PolicyDenied("test MR 388!6249 cannot be approved")
@@ -638,7 +637,7 @@ class HybridExecutor:
                                  for item in operation["plan"]["items"] if item["fingerprint"] in operation["selected"]],
                     "consequence": "Append publication attempts/results to Review State; publish or reconcile selected findings."}
         if action == "save_review_state":
-            return {"snapshot_id": operation["state"]["snapshot_id"], "consequence": "Append immutable internal Review State note."}
+            return {"snapshot_id": operation["state"]["snapshot_id"], "consequence": "Append immutable Review State to local storage; no GitLab note or notification."}
         if action == "approve_mr":
             return {"consequence": "Approve the exact reviewed revision as the displayed GitLab actor."}
         history = self.repository.list_history(project_id, mr_iid)

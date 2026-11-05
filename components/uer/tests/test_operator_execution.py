@@ -1,4 +1,4 @@
-"""Verify parent composition, four bounded POSTs, and a zero-write rerun."""
+"""Verify parent composition, local recovery and code-only GitLab writes."""
 import copy
 import io
 import json
@@ -28,7 +28,10 @@ class PilotMcp(Gateway):
 
     def call(self, name, args):
         if name == 'get_mr_details':
-            value = {'state': 'opened', 'target_branch': 'iss_master_rev'}
+            value = {'state': 'opened', 'target_branch': 'iss_master_rev',
+                     'project_id': 388, 'iid': 6249,
+                     'references': {'full': 'team/app!6249'},
+                     'web_url': 'https://gitlab.example.test/team/app/-/merge_requests/6249'}
         elif name == 'get_gitlab_write_context':
             version = self.source['diff_version']
             value = {'source': 'gitlab-api', 'checked_at': datetime.now(timezone.utc).isoformat(),
@@ -83,16 +86,17 @@ class OperatorExecutionTests(unittest.TestCase):
                 selected=(self.plan['items'][0]['fingerprint'],), issuer='operator-denis',
                 actor_id=83, state_key=b's' * 32, publisher_key=b'p' * 32,
                 grant_store=Path(self.temp.name), read_call=self.api.call,
-                state_write_call=self.api.call, publisher_write_call=self.api.call)
+                state_write_call=self.api.call, publisher_write_call=self.api.call,
+                state_root=Path(self.temp.name) / 'state')
 
     def test_publish_recover_and_idempotent_rerun(self):
         first = self.run_pilot()
         self.assertEqual(first['publication'][0]['status'], 'PUBLISHED')
         self.assertEqual(first['recovery_status'], 'READY')
-        self.assertEqual((len(self.api.notes), self.api.posts), (3, 1))
+        self.assertEqual((len(self.api.notes), self.api.posts), (0, 1))
         second = self.run_pilot()
         self.assertEqual(second['publication'][0]['status'], 'ALREADY_PUBLISHED')
-        self.assertEqual((len(self.api.notes), self.api.posts), (3, 1))
+        self.assertEqual((len(self.api.notes), self.api.posts), (0, 1))
 
     def test_stale_revision_or_unmarked_duplicate_stops_before_any_post(self):
         self.api.source['current']['mr_head_sha'] = 'f' * 40

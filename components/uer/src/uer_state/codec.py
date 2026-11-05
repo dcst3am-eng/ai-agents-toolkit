@@ -10,6 +10,8 @@ from .validation import MAX_PAYLOAD_BYTES, canonical_bytes, validate_state
 
 
 MARKER = "UER-STATE/v1"
+NOTE_PREFIX = "Review state saved.\n\n<!--\n"
+NOTE_SUFFIX = "\n-->"
 HEADER = re.compile(r"(?:^|\n)\s*UER-STATE/v(?P<version>\d+)\s+sha256:(?P<digest>[0-9a-f]{64})\s*\n\s*(?P<payload>[A-Za-z0-9_-]+)\s*(?:\n|$)")
 
 
@@ -23,7 +25,10 @@ def encode_note(state: ReviewState) -> str:
 def decode_note(body: str) -> ReviewState | None:
     if "UER-STATE/v" not in body:
         return None
-    match = HEADER.fullmatch(body.replace("\r\n", "\n").strip())
+    normalized = body.replace("\r\n", "\n").strip()
+    if normalized.startswith(NOTE_PREFIX) and normalized.endswith(NOTE_SUFFIX):
+        normalized = normalized[len(NOTE_PREFIX):-len(NOTE_SUFFIX)].strip()
+    match = HEADER.fullmatch(normalized)
     if not match:
         raise StateError("malformed state note")
     if match["version"] != "1":

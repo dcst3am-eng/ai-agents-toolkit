@@ -113,9 +113,6 @@ def main() -> None:
             else:
                 approval_call = guarded(client.call)
         elif not operations_mode:
-            writer = McpProcess(config["state_writer"], "create_mr_internal_note")
-            clients.append(writer)
-            writer_call = guarded(writer.call)
             if args.mode == "publish":
                 publisher = McpProcess(config["review_publisher"], "create_mr_inline_discussion")
                 clients.append(publisher)
@@ -161,7 +158,7 @@ def main() -> None:
             print(json.dumps(result, ensure_ascii=False))
         elif args.mode == "save-state":
             result = executor.save_review_state(state.value)
-            print(json.dumps({"snapshot_id": result.state.snapshot_id, "note_id": result.note_id,
+            print(json.dumps({"snapshot_id": result.state.snapshot_id, "storage_path": result.storage_path,
                               "current": result.current}))
         else:
             print(json.dumps(executor.publish(plan, selected=tuple(args.fingerprint)), ensure_ascii=False))

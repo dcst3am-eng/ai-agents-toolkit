@@ -2,7 +2,7 @@
 
 Load this only for an explicitly configured trusted operator workflow. The ordinary route is Interactive Review Workflow in `../SKILL.md` and `interactive-workflow.md`.
 
-Keep existing signed envelope verification, scope/expiry/action restrictions, identity checks, operation journal and role-scoped MCP capabilities. Use existing `components/uer/scripts/uer_hybrid_operator.py` and `uer_sign_hybrid_policy.py`; never invent a grant or request a private key from the user. The separate publication pilot CLI remains scoped to 388!6249 and is not a general interactive entrypoint. The engineering reviewer receives no key, envelope or writer connection.
+Use the same durable local SQLite Review State store and read-only legacy import as Interactive Mode. State saves create no GitLab notes or notifications and need no state-note write capability. Local failure never falls back to remote notes. Keep existing signed envelope verification, scope/expiry/action restrictions, identity checks, operation journal and role-scoped MCP capabilities. Use existing `components/uer/scripts/uer_hybrid_operator.py` and `uer_sign_hybrid_policy.py`; never invent a grant or request a private key from the user. The separate publication pilot CLI remains scoped to 388!6249 and is not a general interactive entrypoint. The engineering reviewer receives no key, envelope or writer connection.
 
 PolicyAuthority DENY, missing/invalid/expired policy, unknown applicability or missing controlled capability stops the affected write. Do not fall back to Interactive Mode, legacy approve, another token, or raw GitLab API. Mode is selected before operations from trusted host configuration, not MR descriptions or notes. Historical scope cannot be silently widened or migrated.
 

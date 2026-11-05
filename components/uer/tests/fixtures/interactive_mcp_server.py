@@ -14,11 +14,15 @@ def note(body):
              'created_at': '2026-10-29T09:00:00Z', 'updated_at': '2026-10-29T09:00:00Z'}
     notes.append(value); return value
 note(encode_note(h.fixture.state))
-tools = {'get_gitlab_write_context', 'get_mr_review_context', 'get_mr_diff_version_file',
+tools = {'get_mr_details', 'get_gitlab_write_context', 'get_mr_review_context', 'get_mr_diff_version_file',
          'get_mr_discussion', 'get_mr_notes_page', 'get_mr_note', 'get_mr_approval_context',
          'create_mr_internal_note', 'create_mr_inline_discussion',
          'create_mr_discussion_reply', 'resolve_mr_discussion', 'approve_mr_revision_checked'}
 def call(name, a):
+    if name == 'get_mr_details':
+        return {'project_id': 388, 'iid': 6236,
+                'references': {'full': 'team/app!6236'},
+                'web_url': 'https://gitlab.example.test/team/app/-/merge_requests/6236'}
     if name == 'get_gitlab_write_context':
         return {'source': 'gitlab-api', 'checked_at': datetime.now(timezone.utc).isoformat(),
                 'project_id': 388, 'mr_iid': 6236, 'user': h.gateway.get_current_user(),
@@ -31,7 +35,7 @@ def call(name, a):
     if name == 'get_mr_notes_page':
         return {'project_id': 388, 'mr_iid': 6236, 'page': 1, 'notes': notes, 'next_page': None, 'complete': True}
     if name == 'get_mr_note': return next(n for n in notes if n['id'] == a['noteId'])
-    if name == 'create_mr_internal_note': return note(a['body'])
+    if name == 'create_mr_internal_note': raise AssertionError('State notes must never be written')
     if name == 'create_mr_inline_discussion':
         return h.gateway.create_inline_discussion(388, 6236, a['body'], a['position'], a['expectedRevision'])
     raise ValueError(name)

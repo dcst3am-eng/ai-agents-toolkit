@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from test_review_state import sample
+from test_review_state import legacy_note, sample
 from uer_state import ReviewStateRepository, StateError, UnknownWriteOutcome
 from uer_state.codec import encode_note
 from uer_state.gitlab import GitLabStateBackend, GitLabStateWriter, IdentityPolicy, ApprovalRequired
@@ -85,7 +85,7 @@ class GitLabStateTests(unittest.TestCase):
         self.assertEqual(self.repo.load_latest(388, 6236).status, "EMPTY")
         first = self.repo.validate_snapshot(sample())
         self.api.add("ordinary note")
-        self.api.add(encode_note(first))
+        self.api.add(legacy_note(first.value))
         self.api.add(encode_note(self.repo.validate_snapshot(sample(2, "snapshot-1"))))
         history = self.repo.load_latest(388, 6236)
         self.assertEqual([s.snapshot_id for s in history.history], ["snapshot-1", "snapshot-2"])
@@ -140,82 +140,30 @@ class GitLabStateTests(unittest.TestCase):
         self.api.notes[1]["imported"] = True
         self.assertEqual(self.repo.load_latest(388, 6236).status, "INCONCLUSIVE")
 
-    def test_writer_explicit_action_internal_verified_and_idempotent(self):
-        result = self.writer.persist(sample(), action="persist_review_state")
-        self.assertEqual(result.note_id, 1)
-        self.assertTrue(result.current)
-        self.assertTrue(self.api.notes[0]["internal"])
-        self.assertEqual(self.writer.persist(sample(), action="persist_review_state").note_id, 1)
-        self.assertEqual(self.api.posts, 1)
 
-    def test_writer_reconciles_unknown_post_and_fails_read_after_write(self):
-        self.api.lose_post_reply = True
-        self.assertEqual(self.writer.persist(sample(), action="persist_review_state").note_id, 1)
-        self.assertEqual(self.api.posts, 1)
-        self.api = FakeGateway()
-        self.api.fail_get = True
-        writer = GitLabStateWriter(GitLabStateBackend(self.api, {83}), self.api, self.policy)
-        with self.assertRaises(UnknownWriteOutcome):
-            writer.persist(sample(), action="persist_review_state")
 
-    def test_public_post_result_never_counts_as_saved_state(self):
-        original = self.api.create_mr_note
-        def public(*args, **kwargs):
-            note = original(*args, **kwargs)
-            note["internal"] = False
-            self.api.notes[0]["internal"] = False
-            return note
-        self.api.create_mr_note = public
-        with self.assertRaises(UnknownWriteOutcome):
-            self.writer.persist(sample(), action="persist_review_state")
-        self.assertEqual(self.api.posts, 1)
 
-    def test_writer_requires_authorization_and_current_sha(self):
-        with self.assertRaises(ApprovalRequired):
-            self.writer.persist(sample(), action="anything_else")
-        self.api.membership["access_level"] = 10
-        with self.assertRaises(ApprovalRequired):
-            self.writer.persist(sample(), action="persist_review_state")
-        self.api.membership["access_level"] = 30
-        self.api.head = "f" * 40
-        with self.assertRaises(StateError):
-            self.writer.persist(sample(), action="persist_review_state")
-        self.assertEqual(self.api.posts, 0)
 
-    def test_changed_head_after_post_is_historical(self):
-        original = self.api.create_mr_note
-        def move_head(*args, **kwargs):
-            note = original(*args, **kwargs)
-            self.api.head = "f" * 40
-            return note
-        self.api.create_mr_note = move_head
-        result = self.writer.persist(sample(), action="persist_review_state")
-        self.assertFalse(result.current)
 
-    def test_changed_diff_version_after_post_is_historical(self):
-        original = self.api.create_mr_note
-        def move_version(*args, **kwargs):
-            note = original(*args, **kwargs)
-            self.api.diff_version_id += 1
-            return note
-        self.api.create_mr_note = move_version
-        result = self.writer.persist(sample(), action="persist_review_state")
-        self.assertFalse(result.current)
 
-    def test_unavailable_sha_after_post_does_not_claim_current(self):
-        original = self.api.create_mr_note
-        def lose_snapshot(*args, **kwargs):
-            note = original(*args, **kwargs)
-            self.api.get_mr_snapshot = lambda *_: (_ for _ in ()).throw(RuntimeError("unavailable"))
-            return note
-        self.api.create_mr_note = lose_snapshot
-        result = self.writer.persist(sample(), action="persist_review_state")
-        self.assertIsNone(result.current)
-        self.assertEqual(result.note_id, 1)
 
     def test_risk_approval_requires_separate_policy(self):
         with self.assertRaises(ApprovalRequired):
             self.policy.authorize("risk_approver", 388, self.api)
+
+    def test_legacy_state_writers_cannot_create_mr_notes(self):
+        with self.assertRaisesRegex(ApprovalRequired, "disabled"):
+            self.writer.persist(sample(), action="persist_review_state")
+        with self.assertRaisesRegex(ApprovalRequired, "disabled"):
+            self.backend.create_note(388, 6236, encode_note(self.repo.validate_snapshot(sample())))
+        self.assertEqual(self.api.posts, 0)
+
+    def test_mcp_state_note_method_is_disabled_before_any_call(self):
+        calls = []
+        gateway = GitLabMcpGateway(lambda name, args: calls.append(name))
+        with self.assertRaisesRegex(PermissionError, "disabled"):
+            gateway.create_mr_note(388, 6236, "service payload", internal=True)
+        self.assertEqual(calls, [])
 
     def test_write_gateway_rejects_arbitrary_trusted_json_or_fixture(self):
         with self.assertRaises(ValueError):
@@ -245,33 +193,6 @@ class GitLabStateTests(unittest.TestCase):
         with self.assertRaises(StorageReadError):
             trusted.get_mr_snapshot(388, 6236)
 
-    def test_mcp_bridge_uses_separate_read_and_write_capabilities(self):
-        import json
-        calls = []
-        def wrap(value):
-            return {"content": [{"type": "text", "text": json.dumps(value)}]}
-        def read(name, args):
-            calls.append(name)
-            if name == "get_gitlab_write_context":
-                from datetime import datetime, timezone
-                return wrap({"source": "gitlab-api", "checked_at": datetime.now(timezone.utc).isoformat(),
-                             "project_id": 388, "mr_iid": 6236, "user": self.api.get_current_user(),
-                             "membership": self.api.get_project_membership(388, 83),
-                             "revision": self.api.get_mr_snapshot(388, 6236)})
-            if name == "get_mr_notes_page":
-                return wrap(self.api.list_mr_notes_page(int(args["projectId"]), args["mrIid"], args["page"], args["perPage"]))
-            return wrap(self.api.get_mr_note(int(args["projectId"]), args["mrIid"], args["noteId"]))
-        def write(name, args):
-            calls.append(name)
-            return wrap(self.api.create_mr_note(int(args["projectId"]), args["mrIid"], args["body"], internal=args["internal"]))
-        trusted = McpTrustedContext(read, 388, 6236, allowed_operations=frozenset({"state_writer"}))
-        gateway = GitLabMcpGateway(read, write_call=write, trusted_context=trusted)
-        result = GitLabStateWriter(GitLabStateBackend(gateway, {83}), gateway, self.policy).persist(
-            sample(), action="persist_review_state")
-        self.assertEqual(result.note_id, 1)
-        self.assertIn("get_mr_notes_page", calls)
-        self.assertIn("get_mr_note", calls)
-        self.assertEqual(calls.count("create_mr_internal_note"), 1)
 
 
 if __name__ == "__main__":

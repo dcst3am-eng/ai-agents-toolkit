@@ -55,7 +55,8 @@ class InteractiveSessionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = self.config(Path(directory))
             proc = subprocess.Popen([sys.executable, '-u', str(SESSION), '--mcp-server', 'gitlab',
-                '--codex-config', str(config), '--project-id', '388', '--mr-iid', '6236'],
+                '--codex-config', str(config), '--project-id', '388', '--mr-iid', '6236',
+                '--state-dir', str(Path(directory) / 'state')],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             def request(data):
                 proc.stdin.write(json.dumps(data)+'\n'); proc.stdin.flush()
@@ -63,20 +64,34 @@ class InteractiveSessionTests(unittest.TestCase):
                 self.assertTrue(line, 'parent helper ended before responding')
                 return json.loads(line)
             try:
+                history = request({'method': 'history'})['result']
+                self.assertEqual(history['status'], 'READY')
+                self.assertEqual(len(history['history']), 1)
                 preview = request({'method': 'prepare', 'operations': operations})['result']
                 denied = request({'method': 'execute', 'preview': preview})
                 self.assertEqual(denied['error']['code'], 'PolicyDenied')
                 first = request({'method': 'execute', 'preview': preview, authorization: True})
                 self.assertNotIn('error', first)
-                self.assertIsInstance(first['result'][0]['note_id'], int)
+                self.assertTrue(Path(first['result'][0]['storage_path']).is_file())
+                self.assertNotIn('note_id', first['result'][0])
                 self.assertEqual(first['result'][0]['state']['value']['snapshot_id'], 'session-review')
                 self.assertEqual(first['result'][1][0]['status'], 'PUBLISHED')
                 prepared = request({'method': 'prepare', 'operations': [publication]})['result']
                 repeated = request({'method': 'execute', 'preview': prepared, authorization: True})
                 self.assertEqual(repeated['result'][0][0]['status'], 'ALREADY_PUBLISHED')
+                saved_history = request({'method': 'history'})['result']
+                self.assertEqual(len(saved_history['history']), 4)
                 request({'method': 'close'})
                 self.assertEqual(proc.wait(timeout=5), 0)
-                self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ['codex.toml'])
+                command = proc.args
+                proc.stdin.close(); proc.stdout.close(); proc.stderr.close()
+                proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True)
+                restored = request({'method': 'history'})['result']
+                self.assertEqual(restored, saved_history)
+                request({'method': 'close'})
+                self.assertEqual(proc.wait(timeout=5), 0)
+                self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ['codex.toml', 'state'])
             finally:
                 if proc.poll() is None: proc.terminate(); proc.wait(timeout=5)
                 proc.stdin.close(); proc.stdout.close(); proc.stderr.close()

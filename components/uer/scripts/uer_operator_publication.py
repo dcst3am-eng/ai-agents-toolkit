@@ -78,12 +78,15 @@ class McpProcess:
             names = {tool["name"] for tool in listing["tools"]}
             expected = (expected_write if isinstance(expected_write, frozenset)
                         else ({expected_write} if expected_write else set()))
-            actual = names & WRITE_TOOLS
+            # Existing interactive profiles may still advertise this deprecated
+            # tool. Never call it; local state does not require a writer profile.
+            disabled = {"create_mr_internal_note"}
+            actual = names & (WRITE_TOOLS - disabled)
             permitted = expected if allowed_write is None else allowed_write
             if (not permitted <= WRITE_TOOLS or not expected <= permitted or
                     not READ_TOOLS <= names or not expected <= actual or not actual <= permitted or
                     (allowed_write is None and actual != expected) or
-                    not names <= ALLOWED_READ_TOOLS | permitted):
+                    not names <= ALLOWED_READ_TOOLS | permitted | disabled):
                 raise ValueError("MCP capability profile does not match the isolated runner role")
             self.tool_names = frozenset(names)
         except Exception:
@@ -120,6 +123,8 @@ class McpProcess:
             return response["result"]
 
     def call(self, name: str, arguments: dict) -> dict:
+        if name == "create_mr_internal_note":
+            raise PermissionError("MR state notes are disabled; state is stored locally")
         return self.request("tools/call", {"name": name, "arguments": arguments})
 
     def close(self) -> None:
@@ -152,7 +157,8 @@ def _confirm(plan: dict, selected: tuple[str, ...], action: str) -> None:
 
 def execute_plan(plan: dict, state_value: dict, *, selected: tuple[str, ...],
                  issuer: str, actor_id: int, state_key: bytes, publisher_key: bytes,
-                 grant_store: Path, read_call, state_write_call, publisher_write_call) -> dict:
+                 grant_store: Path, read_call, state_write_call, publisher_write_call,
+                 state_root: Path | None = None) -> dict:
     """Parent-only composition of existing pilot operations after one confirmation.
 
     This assertion is not a human-identity verifier. The trusted parent must
@@ -160,7 +166,7 @@ def execute_plan(plan: dict, state_value: dict, *, selected: tuple[str, ...],
     Keys and write profiles must never be passed to the independent reviewer.
     """
     from uer_state import ReviewStateRepository
-    from uer_state.gitlab import GitLabStateBackend
+    from uer_state.assembly import build_local_state
     from uer_state.mcp_gateway import GitLabMcpGateway
 
     validate_plan(plan)
@@ -195,8 +201,8 @@ def execute_plan(plan: dict, state_value: dict, *, selected: tuple[str, ...],
             plan, selected, issuer=issuer, operation="persist_review_state", actor_id=actor_id,
             secret=state_key, state_sha256=hashlib.sha256(canonical_bytes(state_value)).hexdigest()),
         state_key=state_key, grant_store=grant_store, issuer=issuer, actor_id=actor_id,
-        read_call=read_call, state_write_call=state_write_call)
-    print(json.dumps({"initial_state_note_id": initial.note_id, "current": initial.current}), flush=True)
+        read_call=read_call, state_write_call=state_write_call, state_root=state_root)
+    print(json.dumps({"storage_path": initial.storage_path, "current": initial.current}), flush=True)
     if initial.current is not True:
         raise RuntimeError("initial state is no longer current; publication stopped")
     result = run_authorized_publication(
@@ -207,11 +213,11 @@ def execute_plan(plan: dict, state_value: dict, *, selected: tuple[str, ...],
             operation="persist_publication_events", actor_id=actor_id, secret=state_key),
         publisher_key=publisher_key, state_key=state_key, grant_store=grant_store,
         issuer=issuer, actor_id=actor_id, read_call=read_call,
-        state_write_call=state_write_call, publisher_write_call=publisher_write_call)
-    backend = GitLabStateBackend(gateway, {actor_id})
-    history = ReviewStateRepository(backend).list_history(plan["project_id"], plan["mr_iid"])
+        state_write_call=state_write_call, publisher_write_call=publisher_write_call, state_root=state_root)
+    repository, backend = build_local_state(gateway, plan["project_id"], plan["mr_iid"], actor_id, root=state_root)
+    history = repository.list_history(plan["project_id"], plan["mr_iid"])
     output = {"publication": result, "recovery_status": history.status,
-              "state_note_ids": backend.note_ids,
+              "storage_path": str(backend.database_path),
               "latest_snapshot_id": history.latest.snapshot_id if history.latest else None}
     print(json.dumps(output, ensure_ascii=False), flush=True)
     if history.status != "READY" or any(item["status"] not in
@@ -295,15 +301,14 @@ def main() -> None:
     clients = []
     try:
         read = McpProcess(config["read"], None); clients.append(read)
-        state = McpProcess(config["state_writer"], "create_mr_internal_note"); clients.append(state)
         if args.mode == "write-state":
             result = run_authorized_state_write(
                 plan, state_value,
                 state_grant=private_file(args.state_grant).decode().strip(),
                 state_key=state_key, grant_store=args.grant_store,
                 issuer=args.issuer, actor_id=83, read_call=read.call,
-                state_write_call=state.call)
-            print(json.dumps({"note_id": result.note_id, "current": result.current}))
+                state_write_call=None)
+            print(json.dumps({"storage_path": result.storage_path, "current": result.current}))
             return
         publisher = McpProcess(config["review_publisher"], "create_mr_inline_discussion")
         clients.append(publisher)
@@ -311,7 +316,7 @@ def main() -> None:
             execute_plan(plan, state_value, selected=selected, issuer=args.issuer,
                          actor_id=args.actor_id, state_key=state_key,
                          publisher_key=publisher_key, grant_store=args.grant_store,
-                         read_call=read.call, state_write_call=state.call,
+                         read_call=read.call, state_write_call=None,
                          publisher_write_call=publisher.call)
             return
         result = run_authorized_publication(
@@ -320,7 +325,7 @@ def main() -> None:
             state_grant=private_file(args.state_grant).decode().strip(),
             publisher_key=publisher_key, state_key=state_key,
             grant_store=args.grant_store, issuer=args.issuer, actor_id=83,
-            read_call=read.call, state_write_call=state.call,
+            read_call=read.call, state_write_call=None,
             publisher_write_call=publisher.call)
         print(json.dumps(result, ensure_ascii=False))
     finally:

@@ -18,7 +18,7 @@ sys.path[:0] = [str(COMPONENT), str(COMPONENT / "src")]
 
 from uer_hybrid.operator_runner import connected_interactive_executor  # noqa: E402
 from uer_hybrid.policy import PolicyDenied  # noqa: E402
-from uer_state.gitlab import PersistResult  # noqa: E402
+from uer_state.local import LocalPersistResult  # noqa: E402
 
 MAX_MESSAGE_BYTES = 4_000_000
 
@@ -47,8 +47,8 @@ def load_stdio_server(path: Path, name: str) -> tuple[list[str], dict[str, str]]
 
 
 def _result_json(value):
-    if isinstance(value, PersistResult):
-        return {"state": {"value": value.state.value}, "note_id": value.note_id,
+    if isinstance(value, LocalPersistResult):
+        return {"state": {"value": value.state.value}, "storage_path": value.storage_path,
                 "current": value.current}
     raise TypeError("unsupported workflow result")
 
@@ -70,7 +70,12 @@ def serve(executor, project_id: int, mr_iid: int) -> None:
             if not isinstance(request, dict):
                 raise ValueError("object required")
             method = request.get("method")
-            if method == "prepare" and set(request) == {"method", "operations"}:
+            if method == "history" and set(request) == {"method"}:
+                history = executor.repository.list_history(project_id, mr_iid)
+                result = {"status": history.status, "history": [state.value for state in history.history],
+                          "diagnostics": list(history.diagnostics),
+                          "duplicate_note_ids": list(history.duplicate_note_ids)}
+            elif method == "prepare" and set(request) == {"method", "operations"}:
                 result = executor.prepare_batch(project_id, mr_iid, request["operations"])
             elif method == "execute" and {"method", "preview"} <= set(request) <= {"method", "preview", "user_confirmed", "review_authorized"}:
                 result = executor.execute_batch(request["preview"], user_confirmed=request.get("user_confirmed", False),
@@ -95,6 +100,7 @@ def main() -> None:
                         default=Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml")
     parser.add_argument("--project-id", type=int, required=True)
     parser.add_argument("--mr-iid", type=int, required=True)
+    parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--prior-policy-scope", choices=("none", "applicable", "unknown"), default="none")
     args = parser.parse_args()
     try:
@@ -103,6 +109,7 @@ def main() -> None:
         command, env = load_stdio_server(args.codex_config, args.mcp_server)
         with connected_interactive_executor(command=command, env=env,
                 project_id=args.project_id, mr_iid=args.mr_iid,
+                state_root=args.state_dir,
                 prior_policy_scope=args.prior_policy_scope) as executor:
             serve(executor, args.project_id, args.mr_iid)
     except (PolicyDenied, ValueError, TypeError, KeyError, OSError, RuntimeError):
