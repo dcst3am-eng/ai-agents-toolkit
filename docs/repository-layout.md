@@ -12,6 +12,7 @@
 | `.agents/skills/uer-review/` | `components/uer/` |
 | `.agents/skills/git-change-management/` | `components/git-change-management/` |
 | `.agents/skills/redmine-task-management/` | `components/redmine-task-management/` |
+| `.agents/skills/engineering-workflow/` | `components/engineering-workflow/` (tests, evaluations and operational docs; no runtime) |
 
 UER's methodology stays in `.agents/skills/uer-review/SKILL.md`. Resolver, runtime preparation, operator scripts, contracts, Python packages, tests, evaluations and historical patches belong to its component. Project adapters remain in reviewed repositories. Do not extract shared libraries until another component actually needs the same behavior.
 
@@ -20,8 +21,8 @@ Redmine's personal YAML behavior templates belong outside the repository and ins
 ## Locating component resources after installation
 
 The installer creates absolute symlinks to canonical skill directories and a
-regular copy of the UER agent profile. A hidden
-`.codex/agents/.universal-reviewer.toml.toolkit-baseline` stores the last installed
+regular copy of each selected agent profile. A hidden
+`.codex/agents/.<profile-filename>.toolkit-baseline` stores the last installed
 profile bytes; it is update state, not a second discoverable `.toml` role. Reruns
 migrate a known link or adopt an identical manual copy, refresh an unchanged
 managed copy, and reject locally edited or unmanaged differing profiles. Keep the

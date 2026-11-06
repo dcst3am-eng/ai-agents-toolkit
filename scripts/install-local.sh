@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s --target-home ABSOLUTE_DIRECTORY [--all | --component NAME ...]\nComponents: uer, git-change-management, redmine-task-management\n' "$0" >&2
+  printf 'Usage: %s --target-home ABSOLUTE_DIRECTORY [--all | --component NAME ...]\nComponents: uer, git-change-management, redmine-task-management, engineering-workflow\n' "$0" >&2
 }
 
 if [[ $# -lt 2 || $1 != "--target-home" ]]; then
@@ -23,7 +23,7 @@ while [[ $# -gt 0 ]]; do
     --component)
       if [[ $# -lt 2 ]]; then usage; exit 2; fi
       case $2 in
-        uer|git-change-management|redmine-task-management) components+=("$2") ;;
+        uer|git-change-management|redmine-task-management|engineering-workflow) components+=("$2") ;;
         *) usage; exit 2 ;;
       esac
       shift 2
@@ -32,8 +32,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 if $all && [[ ${#components[@]} -gt 0 ]]; then usage; exit 2; fi
-# Preserve the original invocation as an alias for --all.
-if [[ ${#components[@]} -eq 0 ]]; then components=(uer git-change-management redmine-task-management); fi
+# Keep the historical no-selection install stable; new components are opt-in.
+if $all; then
+  components=(uer git-change-management redmine-task-management engineering-workflow)
+elif [[ ${#components[@]} -eq 0 ]]; then
+  components=(uer git-change-management redmine-task-management)
+fi
 
 if [[ $target_home != /* || ! -d $target_home ]]; then
   printf 'Target home must be an existing absolute directory: %s\n' "$target_home" >&2
@@ -48,6 +52,7 @@ labels=()
 uer_selected=false
 git_selected=false
 redmine_selected=false
+engineering_selected=false
 for component in "${components[@]}"; do
   case $component in
     uer)
@@ -71,6 +76,18 @@ for component in "${components[@]}"; do
       targets+=("$target_home/.agents/skills/redmine-task-management")
       labels+=(Skill)
       ;;
+    engineering-workflow)
+      if $engineering_selected; then continue; fi
+      engineering_selected=true
+      sources+=("$repo_root/.agents/skills/engineering-workflow")
+      targets+=("$target_home/.agents/skills/engineering-workflow")
+      labels+=(Skill)
+      for profile in task-analyst solution-architect development-agent test-engineer; do
+        sources+=("$repo_root/.codex/agents/$profile.toml")
+        targets+=("$target_home/.codex/agents/$profile.toml")
+        labels+=(Agent)
+      done
+      ;;
   esac
 done
 
@@ -78,7 +95,7 @@ done
 # This permits upgrades while rejecting locally edited or foreign profiles.
 check_agent_target() {
   local source=$1 target=$2
-  local baseline="$(dirname "$target")/.universal-reviewer.toml.toolkit-baseline"
+  local baseline="$(dirname "$target")/.$(basename "$target").toolkit-baseline"
   if [[ -L $target ]]; then
     if [[ $(readlink "$target") != "$source" ]]; then
       printf 'Existing agent differs; nothing replaced: %s\n' "$target" >&2
@@ -152,13 +169,13 @@ for ((i=0; i<${#sources[@]}; i++)); do
   mkdir -p "$directory"
   if [[ ${labels[$i]} == Agent ]]; then
     # Stage both copies before replacing anything; never copy through a symlink.
-    profile_temporary=$(mktemp "$directory/.uer-profile.XXXXXX")
-    baseline_temporary=$(mktemp "$directory/.uer-baseline.XXXXXX")
+    profile_temporary=$(mktemp "$directory/.toolkit-profile.XXXXXX")
+    baseline_temporary=$(mktemp "$directory/.toolkit-baseline.XXXXXX")
     cp "${sources[$i]}" "$profile_temporary"
     cp "$profile_temporary" "$baseline_temporary"
     mv -f "$profile_temporary" "${targets[$i]}"
     profile_temporary=""
-    mv -f "$baseline_temporary" "$directory/.universal-reviewer.toml.toolkit-baseline"
+    mv -f "$baseline_temporary" "$directory/.$(basename "${targets[$i]}").toolkit-baseline"
     baseline_temporary=""
   elif [[ ! -L ${targets[$i]} ]]; then
     ln -s "${sources[$i]}" "${targets[$i]}"

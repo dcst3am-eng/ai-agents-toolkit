@@ -106,7 +106,7 @@ class FoundationTests(unittest.TestCase):
             for selection in (("--all",), ("--component", "uer", "--component", "git-change-management", "--component", "uer")):
                 result = self.run_installer(home, selection=selection)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(len(result.stdout.splitlines()), 4 if selection == ("--all",) else 3)
+                self.assertEqual(len(result.stdout.splitlines()), 9 if selection == ("--all",) else 3)
 
     def test_git_selection_needs_no_uer_sources(self) -> None:
         with tempfile.TemporaryDirectory(prefix="toolkit source space ") as directory:
@@ -142,6 +142,8 @@ class FoundationTests(unittest.TestCase):
             self.assertEqual(agent_link.read_bytes(), AGENT.read_bytes())
             self.assertEqual((home / ".agents/skills/redmine-task-management").resolve(), REDMINE_SKILL.parent)
             self.assertFalse((home / ".codex" / "config.toml").exists())
+            self.assertFalse((home / ".agents/skills/engineering-workflow").exists())
+            self.assertFalse((home / ".codex/agents/task-analyst.toml").exists())
 
     def test_git_skill_conflicts_do_not_partially_install(self) -> None:
         for kind in ("file", "directory", "broken-link", "other-link"):

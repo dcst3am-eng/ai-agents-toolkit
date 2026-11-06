@@ -9,6 +9,7 @@
 | `uer` | Ревью кода, Evidence Validation и контролируемый GitLab lifecycle | [Навык](.agents/skills/uer-review/SKILL.md), [руководство компонента](components/uer/README.md) |
 | `git-change-management` | Выборочный staging, проверка issue-веток и сообщений, отдельная авторизация commit и push | [Навык](.agents/skills/git-change-management/SKILL.md), [руководство компонента](components/git-change-management/README.md) |
 | `redmine-task-management` | Работа с Redmine через MCP и персональные YAML-сценарии создания и передачи задач | [Навык](.agents/skills/redmine-task-management/SKILL.md), [настройка и команды](components/redmine-task-management/README.md) |
+| `engineering-workflow` | Root Codex выбирает native-специалистов для анализа, разработки и проверки | [Навык](.agents/skills/engineering-workflow/SKILL.md), [активация и проверки](components/engineering-workflow/README.md) |
 
 Методология UER находится в одном `SKILL.md`; независимая роль — в `.codex/agents/universal-reviewer.toml`. Инфраструктура Toolkit не определяет правила ревью.
 
@@ -33,15 +34,17 @@ docs/                     # Общие правила устройства и р
 bash scripts/install-local.sh --target-home "$HOME" --component git-change-management
 bash scripts/install-local.sh --target-home "$HOME" --component uer
 bash scripts/install-local.sh --target-home "$HOME" --component redmine-task-management
+bash scripts/install-local.sh --target-home "$HOME" --component engineering-workflow --component uer
 ```
 
-Можно повторить `--component NAME`, чтобы установить несколько компонентов, или передать `--all`. Прежний вызов только с `--target-home` сохраняется как установка всех компонентов.
+Можно повторить `--component NAME`, чтобы установить несколько компонентов. `--all` устанавливает все четыре. Прежний вызов только с `--target-home` сохраняет прежние три компонента; engineering-workflow подключается явно.
 
 The installer creates absolute skill symlinks. Component `uer` also installs
 `~/.codex/agents/universal-reviewer.toml` as a regular file for native agent
-registration; the other components install only their skills. UER upgrades migrate
+registration; `engineering-workflow` installs its skill and four specialist profiles,
+without implicitly selecting UER. The other components install only their skills. Profile upgrades migrate
 an existing symlink to this checkout and adopt a regular profile identical to the
-current source. A hidden `.universal-reviewer.toml.toolkit-baseline` beside the
+current source. A hidden `.<profile-filename>.toolkit-baseline` beside each
 profile records the last installed bytes, allowing subsequent source updates only
 when the installed copy is unchanged. Locally modified or unmanaged differing
 profiles, foreign links and conflicting receipts stop the complete selection
@@ -74,11 +77,20 @@ docker run --rm --mount type=bind,src="$PWD",dst=/workspace,readonly \
   ai-agents-toolkit-checks python scripts/check.py git-change-management
 docker run --rm --mount type=bind,src="$PWD",dst=/workspace,readonly \
   ai-agents-toolkit-checks python scripts/check.py redmine-task-management
+docker run --rm --mount type=bind,src="$PWD",dst=/workspace,readonly \
+  ai-agents-toolkit-checks python scripts/check.py engineering-workflow
 ```
 
 Образ содержит зависимости текущих компонентов; их версии принадлежат `components/uer/requirements.txt` и `components/redmine-task-management/requirements-dev.txt`. Сам runner использует стандартную библиотеку. Installer проверяется только во временных home; тестовые коммиты создаются во временных Git-репозиториях контейнера. Redmine-тесты используют синтетические маршруты и отдельные временные конфигурации пользователей. AI evaluations и внешние интеграции выполняются отдельно от детерминированных тестов.
 
 ## Использование
+
+Для разработки явно вызовите **`$engineering-workflow`** и опишите задачу.
+Root выбирает нужные роли; простой баг не требует Architect, MR-review идёт прямо
+в UER. Проверки, ограничение двух correction cycles и независимая оценка описаны
+в Skill. Native-роли наследуют доступные root инструменты: их read-only инструкции
+не являются технической изоляцией. [Прежние архитектурные выводы](docs/research/native-codex-feasibility.md)
+сохранены как историческая справка, без плана отдельной платформы.
 
 Для UER напишите **«Проверь MR <IID>»** в чате проверяемого проекта после однократной подготовки runtime и MCP. Основной режим — интерактивный: независимый read-only reviewer, подтверждённые пользователем MCP-записи и проверка результата. HMAC/grants и Operator CLI нужны только опциональному Autonomous Mode. Установка и ограничения описаны в [руководстве UER](components/uer/README.md).
 

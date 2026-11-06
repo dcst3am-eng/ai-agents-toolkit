@@ -24,13 +24,15 @@ class AgentInstallationTests(unittest.TestCase):
         self.home.mkdir()
         (self.source / "scripts").mkdir(parents=True)
         shutil.copy2(INSTALLER, self.source / "scripts/install-local.sh")
-        for skill in ("uer-review", "git-change-management", "redmine-task-management"):
+        for skill in ("uer-review", "git-change-management", "redmine-task-management", "engineering-workflow"):
             directory = self.source / ".agents/skills" / skill
             directory.mkdir(parents=True)
             (directory / "SKILL.md").write_text("Synthetic skill fixture\n")
         self.profile = self.source / ".codex/agents/universal-reviewer.toml"
         self.profile.parent.mkdir(parents=True)
         self.profile.write_bytes(V1)
+        for name in ("task-analyst", "solution-architect", "development-agent", "test-engineer"):
+            (self.profile.parent / f"{name}.toml").write_bytes(V1)
         self.target = self.home / ".codex/agents/universal-reviewer.toml"
         self.baseline = self.target.parent / ".universal-reviewer.toml.toolkit-baseline"
 

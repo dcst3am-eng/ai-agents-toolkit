@@ -22,7 +22,8 @@ class CheckRunnerTests(unittest.TestCase):
             shutil.copy2(RUNNER, root / "scripts/check.py")
             groups = {"toolkit": "tests", "uer": "components/uer/tests",
                       "git-change-management": "components/git-change-management/tests",
-                      "redmine-task-management": "components/redmine-task-management/tests"}
+                      "redmine-task-management": "components/redmine-task-management/tests",
+                      "engineering-workflow": "components/engineering-workflow/tests"}
             for name, relative in groups.items():
                 tests = root / relative
                 tests.mkdir(parents=True)
@@ -40,6 +41,7 @@ class CheckRunnerTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("executed:git-change-management", result.stdout)
             self.assertIn("executed:redmine-task-management", result.stdout)
+            self.assertIn("executed:engineering-workflow", result.stdout)
             shutil.rmtree(root / "components/uer")
             result = self.run_checks(root, "git-change-management")
             self.assertEqual(result.returncode, 0, result.stdout)
