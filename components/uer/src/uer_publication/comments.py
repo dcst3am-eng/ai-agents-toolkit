@@ -116,10 +116,15 @@ def render_resolution(record: dict, language: str) -> str:
     limits = _bullets(record["limitations"]) or (
         "Дополнительные ограничения в технической оценке не указаны; это не подтверждение полного CI или browser E2E."
         if ru else "No additional assessment limits recorded; this does not establish full CI or browser E2E.")
-    body = "\n\n".join([
+    sections = [
         f"### {record['finding_id']} · Re-Review",
         f"**{'Проверенный commit' if ru else 'Reviewed commit'}:** `{record['git_snapshot']['head_sha']}`",
         f"**{'Результат' if ru else 'Result'}:** {labels[result][0 if ru else 1]} (`{result}`).",
+    ]
+    if result == "defect_present" and (details := technical.get("remaining_details")):
+        heading = "Что осталось исправить" if ru else "What still needs fixing"
+        sections.append(f"**{heading}**\n\n{_bullets(details)}")
+    sections.extend([
         f"**{'Проверенные требования' if ru else 'Verified requirements'}**\n\n{requirements_text}",
         f"**{'Проверки' if ru else 'Checks'}**\n\n{_bullets(technical['checks'])}",
         f"**{'Доказательства' if ru else 'Evidence'}**\n\n{_bullets(record['evidence_refs'])}",
@@ -128,4 +133,4 @@ def render_resolution(record: dict, language: str) -> str:
         + ("предлагаемый статус Finding" if ru else "proposed Finding status")
         + f": `{record['proposed_status']}`.",
     ])
-    return _safe(body) + f"\n\n<!-- UER-RES/v1:{record['id']} -->"
+    return _safe("\n\n".join(sections)) + f"\n\n<!-- UER-RES/v1:{record['id']} -->"

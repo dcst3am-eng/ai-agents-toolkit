@@ -24,7 +24,11 @@ Track source State, selected fingerprint, finding/discussion/note IDs and prewri
 
 ## Re-review and resolution
 
-Follow `SKILL.md`'s Incremental Planner and Evidence Validation on a new HEAD or changed replies. A changed line, developer claim or GitLab `resolved=true` is not FIXED_VERIFIED. Bind the technical assessment to the actual reviewed revision and considered discussion notes. Prepare the existing technical reply with its stable marker and exact verified evidence. Obtain separate permission for the reply/resolve batch; the ordinary review request covers new findings and State only. Resolve only with confirmed closure and a verified bound reply; missing prerequisites must be reported as blocked, not ALLOWED. Recheck actor, revision and discussion digest before write, and reread actual resolved status. Retain old discussions and history.
+Follow `SKILL.md`'s Incremental Planner and Evidence Validation on a new HEAD or changed replies. Bind the technical assessment to the reviewed revision and complete discussion history. Include validated `propose_resolution` records in the new local review snapshot's append-only `resolution_records`. For the discussion batch pass the resolution record ID as `finding_id` and omit `body` so the executor renders the technical reply and rechecks the assessed notes. This route supports findings checked without a developer reply and uses the individual finding assessment when the MR verdict is `Changes required`.
+
+For a verified fix in an open discussion, prepare `reply_to_discussion` followed by `resolve_discussion` for the same record. Resolve depends on successful reply readback or an existing verified equivalent reply. For a remaining defect with new verified details, prepare only `reply_to_discussion` in the original thread. If the discussion is already resolved and the fix is verified, report that status without a redundant reply. If GitLab shows it resolved but the defect persists, report the discrepancy. Retain old discussions and history.
+
+Persist the authorized Review State and handle new-finding publication through its own checks. When the discussion batch contains eligible actions, present it for separate permission. Execute the confirmed batch and verify the reply and resolved status in GitLab before reporting completion. Recheck actor, revision and discussion digest before each write. Report missing prerequisites or permission with the affected discussion link and pending action.
 
 ## Approval
 

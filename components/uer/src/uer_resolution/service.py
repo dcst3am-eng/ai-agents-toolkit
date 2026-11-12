@@ -17,14 +17,14 @@ from uer_state.validation import DECISION_VALIDATOR, RESOLUTION_VALIDATOR, canon
 
 
 INTENTS = {"fix_claim", "disagree", "correctness_explanation", "architecture_constraint",
-           "debt", "defer", "risk_request", "question", "unclear", "conflicting"}
+           "debt", "defer", "risk_request", "question", "unclear", "conflicting", "recheck"}
 RESULTS = {"fixed_verified", "incorrect_finding", "accepted_architecture",
            "defect_present", "inconclusive"}
 
 
 @dataclass(frozen=True)
 class Interpretation:
-    """Reviewer extraction from free text; never a source of authority."""
+    """Reviewer interpretation of replies or a code-driven recheck."""
 
     reply_ids: tuple[int, ...]
     intent: str
@@ -46,6 +46,7 @@ class TechnicalAssessment:
     limitations: tuple[str, ...] = ()
     requirements_verified: tuple[str, ...] = ()
     policy_context_digest: str | None = None
+    remaining_details: tuple[str, ...] = ()
 
 
 def propose_resolution(recovery, context: dict, plan_result: PlanResult, read: ContextRead,
@@ -77,8 +78,10 @@ def propose_resolution(recovery, context: dict, plan_result: PlanResult, read: C
         raise StateError("technical assessment project policy context is stale")
     if interpretation.intent not in INTENTS or technical.result not in RESULTS:
         raise StateError("unsupported interpretation or technical result")
-    if not interpretation.reply_ids or len(set(interpretation.reply_ids)) != len(interpretation.reply_ids):
-        raise StateError("reply IDs must be unique and nonempty")
+    if len(set(interpretation.reply_ids)) != len(interpretation.reply_ids):
+        raise StateError("reply IDs must be unique")
+    if not interpretation.reply_ids and interpretation.intent != "recheck":
+        raise StateError("reply interpretation requires at least one reply")
     finding = next((item for item in old["findings"] if item["id"] == finding_id), None)
     if finding is None or not finding["discussion_id"]:
         raise StateError("finding has no linked discussion")
@@ -86,7 +89,7 @@ def propose_resolution(recovery, context: dict, plan_result: PlanResult, read: C
     if discussion is None:
         raise StateError("linked discussion absent")
     notes = {note["id"]: note for note in discussion["notes"]}
-    if len(notes) != len(discussion["notes"]) or any(reply_id not in notes for reply_id in interpretation.reply_ids):
+    if not notes or len(notes) != len(discussion["notes"]) or any(reply_id not in notes for reply_id in interpretation.reply_ids):
         raise StateError("reply IDs missing or duplicated in discussion")
     expected_replies = {note["id"] for note in discussion["notes"][1:]}
     if set(interpretation.reply_ids) != expected_replies:
@@ -170,6 +173,8 @@ def propose_resolution(recovery, context: dict, plan_result: PlanResult, read: C
               "approval": None}
     if technical.requirements_verified:
         record["technical"]["requirements_verified"] = list(technical.requirements_verified)
+    if technical.remaining_details:
+        record["technical"]["remaining_details"] = list(technical.remaining_details)
     record["id"] = "resolution-" + hashlib.sha256(canonical_bytes(record)).hexdigest()[:24]
     errors = list(RESOLUTION_VALIDATOR.iter_errors(record))
     if errors:

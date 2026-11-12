@@ -8,11 +8,16 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 import test_incremental_review as incremental_fixture
+from test_hybrid_policy import Gateway
+from test_publication import Writer
+from test_review_state import finding
+from uer_hybrid import HybridExecutor, PolicyDenied
 from uer_incremental import ContextRead, PolicySnapshot, plan_review
 from uer_resolution import (Interpretation, TechnicalAssessment, propose_resolution,
                             record_human_decision, record_proposal)
 from uer_state import StateError
 from uer_state.codec import encode_note
+from uer_state.gitlab import IdentityPolicy
 from uer_publication.comments import render_resolution
 
 
@@ -73,6 +78,62 @@ class FindingResolutionTests(unittest.TestCase):
 
     def test_claimed_fix_with_defect_present_stays_open(self):
         self.assertEqual(self.proposal(result="defect_present")["proposed_status"], "open")
+
+    def test_code_recheck_without_developer_reply_can_verify_fix(self):
+        self.context["discussions"][0]["notes"].pop()
+        record = self.proposal(interpretation=Interpretation((), "recheck", ()))
+        self.assertEqual(record["reply_versions"], [])
+        self.assertEqual(record["proposed_status"], "resolved")
+        executor, gateway = self.discussion_executor(record)
+        operations = [{"action": action, "finding_id": record["id"]}
+                      for action in ("reply_to_discussion", "resolve_discussion")]
+        preview = executor.prepare_batch(388, 6199, operations)
+        with self.assertRaises(PolicyDenied):
+            executor.execute_batch(preview, review_authorized=True)
+        self.assertEqual((gateway.replies, gateway.resolutions), (0, 0))
+        self.assertEqual([result["status"] for result in executor.execute_batch(preview, user_confirmed=True)],
+                         ["REPLIED", "RESOLVED"])
+        self.assertTrue(gateway.discussions[0]["notes"][0]["resolved"])
+        self.assertEqual(self.f.states.load_latest(388, 6199).latest.value["verdict"]["engineering"],
+                         "Changes required")
+
+    def test_code_recheck_still_binds_all_existing_replies(self):
+        with self.assertRaisesRegex(StateError, "all discussion replies must be considered"):
+            self.proposal(interpretation=Interpretation((), "recheck", ()))
+
+    def test_remaining_defect_reply_includes_actionable_new_details(self):
+        self.context["discussions"][0]["notes"].pop()
+        detail = "Повторный запрос всё ещё передаёт пустой ответ вызывающему коду. Проверьте и результат повтора."
+        record = self.proposal(interpretation=Interpretation((), "recheck", ()),
+                               technical=self.technical("defect_present", remaining_details=(detail,)))
+        self.assertEqual(record["proposed_status"], "open")
+        executor, gateway = self.discussion_executor(record)
+        operation = {"action": "reply_to_discussion", "finding_id": record["id"]}
+        preview = executor.prepare_batch(388, 6199, [operation])
+        self.assertEqual(executor.execute_batch(preview, user_confirmed=True)[0]["status"], "REPLIED")
+        preview = executor.prepare_batch(388, 6199, [operation])
+        self.assertEqual(executor.execute_batch(preview, user_confirmed=True)[0]["status"], "ALREADY_REPLIED")
+        with self.assertRaisesRegex(PolicyDenied, "validated closure evidence is required"):
+            executor.prepare_batch(388, 6199, [{**operation, "action": "resolve_discussion"}])
+        self.assertIn(detail, gateway.discussions[0]["notes"][-1]["body"])
+        self.assertEqual((gateway.replies, gateway.resolutions), (1, 0))
+        self.assertFalse(gateway.discussions[0]["notes"][0]["resolved"])
+
+    def discussion_executor(self, record):
+        state = copy.deepcopy(self.recovery.latest.value)
+        state.update(iteration=2, snapshot_id="follow-up", review_id="follow-up",
+                     parent_snapshot_id=self.recovery.latest.snapshot_id, resolution_records=[record])
+        state["git_snapshot"].update(record["git_snapshot"], code_revision=self.f.head)
+        state["findings"][0]["status"] = record["proposed_status"]
+        state["findings"].append(finding(2))
+        gateway = Gateway(self.context)
+        gateway.discussions = copy.deepcopy(self.context["discussions"])
+        identity = IdentityPolicy(state_writer_ids={83}, discussion_writer_ids={83}, project_ids={388})
+        executor = HybridExecutor(None, None, gateway, self.f.states, Writer(self.f.states), identity,
+                                  mode="interactive")
+        preview = executor.prepare_batch(388, 6199, [{"action": "save_review_state", "state": state}])
+        executor.execute_batch(preview, review_authorized=True)
+        return executor, gateway
 
     def test_incorrect_finding_can_be_dismissed_only_with_evidence(self):
         record = self.proposal("disagree", "incorrect_finding")

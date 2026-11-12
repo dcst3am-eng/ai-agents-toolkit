@@ -223,7 +223,8 @@ class HybridExecutor:
         if finding is None or finding["discussion_id"] != record["discussion_id"]:
             raise PolicyDenied("resolution is not linked to current finding")
         git = state["git_snapshot"]
-        if (record["git_snapshot"]["head_sha"] != git["head_sha"] or
+        if (record["git_snapshot"]["base_sha"] != git["base_sha"] or
+                record["git_snapshot"]["head_sha"] != git["head_sha"] or
                 record["git_snapshot"]["target_sha"] != git["target_sha"] or
                 record["git_snapshot"]["diff_version_id"] != git["diff_version_id"] or
                 record["git_snapshot"]["policy_revision"] != git["policy_revision"] or
@@ -244,7 +245,7 @@ class HybridExecutor:
         versions = {note.get("id"): (note.get("updated_at"), hashlib.sha256(note.get("body", "").encode()).hexdigest())
                     for note in notes[1:] if not (note.get("body") in expected_bodies and
                     note.get("author", {}).get("id") in self.identity_policy.discussion_writer_ids)}
-        if (discussion.get("id") != record["discussion_id"] or
+        if (discussion.get("id") != record["discussion_id"] or not notes or
                 {item["id"]: (item["updated_at"], item["body_sha256"]) for item in record["reply_versions"]} != versions):
             raise PolicyDenied("discussion changed after technical assessment")
         return state, record, discussion, context
