@@ -40,7 +40,8 @@ class McpTrustedContext:
     """
 
     def __init__(self, read_call: ToolCall, project_id: int, mr_iid: int,
-                 *, allowed_operations: frozenset[str], max_age_seconds: int = 30) -> None:
+                 *, allowed_operations: frozenset[str], max_age_seconds: int = 30,
+                 retry_tool_error: bool = False) -> None:
         if type(project_id) is not int or project_id < 1 or type(mr_iid) is not int or mr_iid < 1:
             raise ValueError("trusted context requires a concrete MR identity")
         if not allowed_operations <= {"state_writer", "review_publisher", "risk_approver", "mr_approver", "discussion_writer"}:
@@ -50,12 +51,15 @@ class McpTrustedContext:
         self.mr_iid = mr_iid
         self.allowed_operations = allowed_operations
         self.max_age_seconds = max_age_seconds
+        self.retry_tool_error = retry_tool_error
         self.last_provenance: dict | None = None
 
-    def _fresh(self) -> dict:
-        raw = GitLabMcpGateway._decode(self._read_call("get_gitlab_write_context", {
-            "projectId": str(self.project_id), "mrIid": self.mr_iid,
-        }))
+    def read(self) -> dict:
+        arguments = {"projectId": str(self.project_id), "mrIid": self.mr_iid}
+        response = self._read_call("get_gitlab_write_context", arguments)
+        if self.retry_tool_error and isinstance(response, dict) and response.get("isError") is True:
+            response = self._read_call("get_gitlab_write_context", arguments)
+        raw = GitLabMcpGateway._decode(response)
         stamp = raw.get("checked_at")
         try:
             checked = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
@@ -73,12 +77,12 @@ class McpTrustedContext:
         return raw
 
     def get_current_user(self) -> dict:
-        return self._fresh()["user"]
+        return self.read()["user"]
 
     def get_project_membership(self, project_id: int, user_id: int) -> dict:
         if project_id != self.project_id:
             raise StorageReadError("foreign project membership request")
-        raw = self._fresh()
+        raw = self.read()
         if raw["user"].get("id") != user_id:
             raise StorageReadError("membership does not belong to current GitLab token")
         return raw["membership"]
@@ -86,7 +90,7 @@ class McpTrustedContext:
     def get_mr_snapshot(self, project_id: int, mr_iid: int) -> dict:
         if (project_id, mr_iid) != (self.project_id, self.mr_iid):
             raise StorageReadError("foreign MR revision request")
-        return self._fresh()["revision"]
+        return self.read()["revision"]
 
 
 class GitLabMcpGateway:

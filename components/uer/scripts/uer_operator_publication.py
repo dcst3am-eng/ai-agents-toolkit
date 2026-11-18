@@ -56,7 +56,15 @@ def write_private(path: Path, content: str) -> None:
 
 ALLOWED_READ_TOOLS = READ_TOOLS | frozenset({
     "list_open_mrs", "get_mr_details", "get_mr_diff", "get_source_file", "get_mr_notes",
-    "get_mr_review_context_page", "search_mrs", "get_mrs_by_issue", "get_mr_approval_context"})
+    "get_mr_review_context_page", "search_mrs", "get_mrs_by_issue", "get_mr_approval_context",
+    "list_mr_pipelines", "list_pipeline_jobs", "get_job_trace"})
+
+
+class McpCapabilityMismatch(ValueError):
+    def __init__(self, *, missing: set[str], unexpected_writes: set[str], unrecognized: set[str]) -> None:
+        super().__init__("MCP capability profile does not match the isolated runner role")
+        self.diagnostics = {"missing_tools": sorted(missing), "unexpected_write_tools": sorted(unexpected_writes),
+                            "unrecognized_tool_count": len(unrecognized)}
 
 
 class McpProcess:
@@ -87,7 +95,9 @@ class McpProcess:
                     not READ_TOOLS <= names or not expected <= actual or not actual <= permitted or
                     (allowed_write is None and actual != expected) or
                     not names <= ALLOWED_READ_TOOLS | permitted | disabled):
-                raise ValueError("MCP capability profile does not match the isolated runner role")
+                raise McpCapabilityMismatch(missing=set((READ_TOOLS | expected) - names),
+                                            unexpected_writes=set(actual - permitted),
+                                            unrecognized=names - ALLOWED_READ_TOOLS - WRITE_TOOLS)
             self.tool_names = frozenset(names)
         except Exception:
             self.close()

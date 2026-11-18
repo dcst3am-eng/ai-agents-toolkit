@@ -9,6 +9,7 @@ import re
 from typing import Any, Protocol
 
 from .codec import decode_note
+from .mcp_gateway import McpTrustedContext
 from .model import ReviewState, StateError
 from .repository import ReviewStateRepository, UnknownWriteOutcome
 from .storage import Note, StorageReadError
@@ -175,12 +176,16 @@ class IdentityPolicy:
         if trusted is not None and operation not in trusted.allowed_operations:
             raise ApprovalRequired("operation is not granted by trusted context")
         try:
-            user = gateway.get_current_user()
+            observed = trusted.read() if isinstance(trusted, McpTrustedContext) else None
+            user = observed["user"] if observed is not None else gateway.get_current_user()
             user_id = user.get("id")
             if (not _positive_int(user_id) or user_id not in allowed[operation] or
                     user.get("state") != "active" or user.get("locked") is not False):
                 raise ApprovalRequired("GitLab identity is not authorized")
-            membership = gateway.get_project_membership(project_id, user_id)
+            if observed is not None and trusted.project_id != project_id:
+                raise ApprovalRequired("effective project membership is insufficient")
+            membership = (observed["membership"] if observed is not None else
+                          gateway.get_project_membership(project_id, user_id))
             if (membership.get("user_id") != user_id or membership.get("project_id") != project_id or
                     membership.get("state") != "active" or
                     not _positive_int(membership.get("access_level")) or membership["access_level"] < 20):

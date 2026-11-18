@@ -36,6 +36,8 @@ Project Adapter опционален. Обычное ревью ищет его,
 
 Revision, target, actor, State, payload or prerequisite drift invalidates the old preview and requires fresh evidence and a newly prepared batch. The same MR review request may cover its revalidated State/publication batch, but never a different MR or an additional action. A preview is not permission; neither authorization flag is a reusable grant.
 
+Для Review State заполните `target_sha` и `policy_revision` значением START выбранной версии diff (`diff_version.target_sha`). В `target_branch_head_sha` запишите `current.target_head_sha`. Если сместилась только вершина target-ветки, проверьте дельту между старой и новой вершинами и затронутые контракты. Затем сформируйте новый State, Publication Plan и preview. START и остальные координаты по-прежнему берутся из выбранной версии diff. `BatchRevisionChanged` называет изменившиеся поля, если они определены.
+
 ## Сохраняемые технические гарантии
 
 - Review State v1, существующие schema/IDs, append-only canonical JSON snapshots с SHA-256 и recovery в приватной локальной SQLite БД.
@@ -49,6 +51,8 @@ Revision, target, actor, State, payload or prerequisite drift invalidates the ol
 - Hardened origin pin, redirect prohibition, credential protections и отсутствие legacy approval fallback.
 
 Частично выполненный пакет сохраняет подтверждённые результаты. После сбоя сначала читается GitLab и существующая история attempts; повторное выполнение не должно повторять завершённые POSTs. При неопределённости parent останавливает затронутую запись, а не переписывает State ради успеха.
+
+При `isError` от `get_gitlab_write_context` интерактивный executor повторяет это чтение один раз и заново проверяет полученный ответ. Если проверка по-прежнему недоступна, прочитайте историю State и обсуждения в GitLab, затем подготовьте новый пакет для оставшихся замечаний. При попытке с неопределённым исходом сохраните привязки и следуйте reconciliation по fingerprint, автору, телу и позиции.
 
 Обязательные gates не отменяются пользовательским подтверждением. Для обычного Approval сохраняются консервативные Draft/pipeline требования. Исключения для отдельного изолированного fixture требуют отдельного явного решения; Architecture v2 автоматически их не включает.
 
@@ -83,12 +87,16 @@ RUNTIME_PYTHON components/uer/scripts/uer_review_session.py \
 
 Parent получает эти значения самостоятельно. Пользователь работает в чате и не запускает эту команду вручную. По умолчанию читается существующий `$CODEX_HOME/config.toml` либо `~/.codex/config.toml`; `--codex-config` позволяет parent указать существующий путь, без отдельной конфигурации UER. Supported helper transport — enabled stdio server с command/args/env; HTTP MCP и отдельный cwd этим adapter не поддерживаются. Для них нужен host-provided `mcp_call`; отсутствие adapter не разрешает обход checks или raw GitLab writes.
 
+При `SESSION_UNAVAILABLE` поле `reason` указывает, на каком этапе остановился запуск. Для `MCP_CAPABILITY_MISMATCH` ответ включает недостающие обязательные инструменты, неожиданные известные инструменты записи и количество неизвестных инструментов. `list_mr_pipelines`, `list_pipeline_jobs` и `get_job_trace` допустимы как необязательные возможности чтения.
+
 Протокол session:
 
 - `{"method":"history"}` → trusted local recovery: `{status, history, diagnostics, duplicate_note_ids}`; `history` содержит значения State.
 - `{"method":"prepare","operations":[...]}` → read-only preview с exact revision, actor, State, payloads и checks.
+- Для большого пакета `{"method":"prepare","operations_file":"/absolute/private/operations.json"}` читает массив операций из приватного файла владельца сессии, например с режимом `0600`. Лимит файла составляет 4 000 000 байт.
 - For an ordinary review request after inspecting the preview: `{"method":"execute","preview":PREVIEW,"review_authorized":true}`. Only `save_review_state` and `publish` are permitted by this assertion.
 - For a separately presented and explicitly confirmed exact batch: `{"method":"execute","preview":PREVIEW,"user_confirmed":true}`. Replies, Resolve and Approval are not authorized by the ordinary review request.
+- После проверки preview можно передать `{"method":"execute","batch_id":"ID_FROM_PREVIEW","review_authorized":true}`. Для отдельно подтверждённого пакета используйте `user_confirmed`. ID относится к последнему подготовленному пакету этой сессии и используется один раз при выполнении.
 - `{"method":"close"}` завершает session. Закрытие теряет локальное подтверждение, но сохраняет durable local State history.
 
 Операции пакета: `save_review_state` с `state`; `publish` с `plan` и выбранными fingerprints в `selected`; `reply_to_discussion` / `resolve_discussion` с ID записи из `resolution_records` в `finding_id` и без `body` (исполнитель формирует ответ); `approve_mr` отдельным singleton-пакетом. Прежний вариант для `FIXED_VERIFIED` принимает ID замечания и подготовленный `body`. Preview может явно обозначить условные шаги, зависящие от подтверждённой записи предыдущего шага. Перед каждой фактической записью технические проверки выполняются повторно; условный шаг не считается заранее пройденным gate.

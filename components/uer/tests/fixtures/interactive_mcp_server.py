@@ -1,5 +1,5 @@
 """Offline MCP fixture; never connects to GitLab or reads credentials."""
-import json, sys
+import json, os, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from datetime import datetime, timezone
@@ -17,7 +17,12 @@ note(encode_note(h.fixture.state))
 tools = {'get_mr_details', 'get_gitlab_write_context', 'get_mr_review_context', 'get_mr_diff_version_file',
          'get_mr_discussion', 'get_mr_notes_page', 'get_mr_note', 'get_mr_approval_context',
          'create_mr_internal_note', 'create_mr_inline_discussion',
-         'create_mr_discussion_reply', 'resolve_mr_discussion', 'approve_mr_revision_checked'}
+         'create_mr_discussion_reply', 'resolve_mr_discussion', 'approve_mr_revision_checked',
+         'list_mr_pipelines', 'list_pipeline_jobs', 'get_job_trace'}
+if os.environ.get('UER_TEST_UNKNOWN_TOOL'):
+    tools.add('unrecognized_tool')
+fail_identity_once = os.environ.get('UER_TEST_FAIL_IDENTITY_ONCE') == '1'
+checking_second_finding = False
 def call(name, a):
     if name == 'get_mr_details':
         return {'project_id': 388, 'iid': 6236,
@@ -46,8 +51,15 @@ for raw in sys.stdin:
         if request['method'] == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {}, 'serverInfo': {'name': 'offline-fixture', 'version': '1'}}
         elif request['method'] == 'tools/list': result = {'tools': [{'name': n} for n in tools]}
         else:
-            value = call(request['params']['name'], request['params']['arguments'])
-            result = {'content': [{'type': 'text', 'text': json.dumps(value)}]}
+            name = request['params']['name']
+            if name == 'get_mr_diff_version_file' and h.gateway.posts == 1:
+                checking_second_finding = True
+            if name == 'get_gitlab_write_context' and checking_second_finding and fail_identity_once:
+                fail_identity_once = False
+                result = {'isError': True, 'content': [{'type': 'text', 'text': 'Error: identity unavailable'}]}
+            else:
+                value = call(name, request['params']['arguments'])
+                result = {'content': [{'type': 'text', 'text': json.dumps(value)}]}
         print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
     except Exception as exc:
         print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -32000, 'message': str(exc)}}), flush=True)

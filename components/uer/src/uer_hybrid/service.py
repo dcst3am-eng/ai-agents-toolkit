@@ -13,9 +13,14 @@ from uer_state.repository import UnknownWriteOutcome
 from uer_publication.service import ControlledPublisher, _context_matches, validate_plan
 from uer_publication.comments import CommentQualityError, comment_language, render_resolution
 from uer_state.gitlab import ApprovalRequired
+from uer_state.mcp_gateway import McpTrustedContext
 from uer_state.validation import RESOLUTION_VALIDATOR, SENSITIVE, canonical_bytes, validate_state
 
 from .policy import PolicyAuthority, PolicyDenied
+
+
+class BatchRevisionChanged(PolicyDenied):
+    """The observed revision or target no longer matches the prepared batch."""
 
 
 class _BoundPlanVerifier:
@@ -128,7 +133,11 @@ class HybridExecutor:
         self._check_project_policy(state.value)
         context = self._context(*state.mr)
         self._require("save_review_state", *state.mr, context["target_branch"])
-        if not _revision_matches(self.gateway.get_mr_snapshot(*state.mr), state.value["git_snapshot"]):
+        revision = self.gateway.get_mr_snapshot(*state.mr)
+        git = state.value["git_snapshot"]
+        if revision.get("target_branch_head_sha") != git["target_branch_head_sha"]:
+            raise BatchRevisionChanged("target_branch_head_sha differs from the reviewed target branch tip")
+        if not _revision_matches(revision, git):
             raise PolicyDenied("review state is stale")
         history = self.repository.list_history(*state.mr)
         if history.status == "INCONCLUSIVE" or history.duplicate_note_ids:
@@ -143,6 +152,8 @@ class HybridExecutor:
     def publish(self, plan: dict, *, selected: tuple[str, ...]) -> list[dict]:
         validate_plan(plan)
         context = self._context(plan["project_id"], plan["mr_iid"])
+        if context.get("current", {}).get("target_head_sha") != plan["git_snapshot"]["target_branch_head_sha"]:
+            raise BatchRevisionChanged("target_branch_head_sha differs from the reviewed target branch tip")
         if not _context_matches(context, plan["project_id"], plan["mr_iid"], plan["git_snapshot"]):
             raise PolicyDenied("publication plan is stale")
         self._require("save_review_state", plan["project_id"], plan["mr_iid"], context["target_branch"])
@@ -598,6 +609,13 @@ class HybridExecutor:
         state = history.latest.value if history.latest else None
         return self._state_binding(state)
 
+    def _batch_revision_and_actor(self, project_id: int, mr_iid: int) -> tuple[dict, dict]:
+        trusted = getattr(self.gateway, "trusted_context", None)
+        if isinstance(trusted, McpTrustedContext) and (project_id, mr_iid) == (trusted.project_id, trusted.mr_iid):
+            observed = trusted.read()
+            return observed["revision"], observed["user"]
+        return self.gateway.get_mr_snapshot(project_id, mr_iid), self.gateway.get_current_user()
+
     def _assert_batch_binding(self) -> None:
         batch = self._active_batch
         if batch is None:
@@ -606,11 +624,16 @@ class HybridExecutor:
         if batch.get("project_policy") is not None:
             self._check_project_policy({"project_policy": batch["project_policy"]})
         context = self._context(project_id, mr_iid)
-        if (context["target_branch"] != batch["target_branch"] or
-                canonical_bytes(self.gateway.get_mr_snapshot(project_id, mr_iid)) != canonical_bytes(batch["revision"]) or
-                self.gateway.get_current_user() != batch["actor"] or
-                self._batch_state(project_id, mr_iid) != self._expected_batch_state):
-            raise PolicyDenied("interactive batch revision, target, actor or Review State changed")
+        if context["target_branch"] != batch["target_branch"]:
+            raise BatchRevisionChanged("target_branch changed since preview")
+        revision, actor = self._batch_revision_and_actor(project_id, mr_iid)
+        if canonical_bytes(revision) != canonical_bytes(batch["revision"]):
+            fields = ("base_sha", "start_sha", "head_sha", "target_branch_head_sha", "diff_version_id")
+            changed = [key for key in fields
+                       if canonical_bytes(revision.get(key)) != canonical_bytes(batch["revision"].get(key))]
+            raise BatchRevisionChanged("MR revision changed since preview" + (": " + ", ".join(changed) if changed else ""))
+        if actor != batch["actor"] or self._batch_state(project_id, mr_iid) != self._expected_batch_state:
+            raise PolicyDenied("interactive batch actor or Review State changed")
 
     @staticmethod
     def _normalize_operations(project_id: int, mr_iid: int, operations: list[dict]) -> list[dict]:
@@ -701,10 +724,10 @@ class HybridExecutor:
         policy_state = next((operation["state"] for operation in operations
                              if operation["action"] == "save_review_state"), latest.value if latest else {})
         self._check_project_policy(policy_state)
+        revision, actor = self._batch_revision_and_actor(project_id, mr_iid)
         preview = {"project_policy": copy.deepcopy(policy_state.get("project_policy")), "mode": "interactive", "batch_id": uuid.uuid4().hex,
                    "project_id": project_id, "mr_iid": mr_iid, "target_branch": context["target_branch"],
-                   "revision": copy.deepcopy(self.gateway.get_mr_snapshot(project_id, mr_iid)),
-                   "actor": copy.deepcopy(self.gateway.get_current_user()),
+                   "revision": copy.deepcopy(revision), "actor": copy.deepcopy(actor),
                    "selected_review_state": self._batch_state(project_id, mr_iid),
                    "operations": operations, "checks": [], "payloads": [], "discussions": {}}
         # Simulate only append-only state persistence in a temporary memory backend.
@@ -761,9 +784,9 @@ class HybridExecutor:
         self._prepared_batch = copy.deepcopy(preview)
         return preview
 
-    def execute_batch(self, preview: dict, *, user_confirmed: bool = False,
+    def execute_batch(self, preview: dict | str, *, user_confirmed: bool = False,
                       review_authorized: bool = False) -> list:
-        """Consume one bound preview under the user's review request or exact consent.
+        """Consume one bound preview, passed in full or by ID from this executor.
 
         The parent may assert review_authorized only for a trusted user request
         covering State persistence and new finding publication, never read-only
@@ -773,7 +796,11 @@ class HybridExecutor:
         """
         if self.mode != "interactive" or (user_confirmed is not True and review_authorized is not True):
             raise PolicyDenied("trusted review authorization or explicit batch confirmation is required")
-        if self._active_batch is not None or self._prepared_batch is None or canonical_bytes(preview) != canonical_bytes(self._prepared_batch):
+        if self._active_batch is not None or self._prepared_batch is None:
+            raise PolicyDenied("interactive preview is unknown, modified or already consumed")
+        matches = (preview == self._prepared_batch["batch_id"] if isinstance(preview, str) else
+                   canonical_bytes(preview) == canonical_bytes(self._prepared_batch))
+        if not matches:
             raise PolicyDenied("interactive preview is unknown, modified or already consumed")
         batch = self._prepared_batch
         if user_confirmed is not True and any(operation['action'] not in {'save_review_state', 'publish'}

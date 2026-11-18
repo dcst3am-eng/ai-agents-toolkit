@@ -97,7 +97,8 @@ def build_executor(*, project_id: int, mr_iid: int, mcp_call: ToolCall | None = 
     if not isinstance(write_tools, frozenset) or not write_tools <= INTERACTIVE_WRITE_TOOLS:
         raise PolicyDenied("unknown interactive MCP write capability")
     context = McpTrustedContext(mcp_call, project_id, mr_iid,
-        allowed_operations=frozenset({"state_writer"} | {_TOOL_OPERATIONS[tool] for tool in write_tools}))
+        allowed_operations=frozenset({"state_writer"} | {_TOOL_OPERATIONS[tool] for tool in write_tools}),
+        retry_tool_error=True)
     # Reuse identity validation against the current MCP user, never an operator
     # actor allowlist or a second identity registry.
     gateway = GitLabMcpGateway(mcp_call, trusted_context=context)

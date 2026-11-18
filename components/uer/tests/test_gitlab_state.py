@@ -178,13 +178,19 @@ class GitLabStateTests(unittest.TestCase):
                     "project_id": 388, "mr_iid": 6236, "user": self.api.get_current_user(),
                     "membership": self.api.get_project_membership(388, 83),
                     "revision": self.api.get_mr_snapshot(388, 6236)}
+        calls = []
         def read(name, args):
             self.assertEqual(name, "get_gitlab_write_context")
+            calls.append(args)
             return {"content": [{"type": "text", "text": json.dumps(observed)}]}
         trusted = McpTrustedContext(read, 388, 6236, allowed_operations=frozenset())
         gateway = GitLabMcpGateway(read, write_call=lambda *_: {}, trusted_context=trusted)
         with self.assertRaises(ApprovalRequired):
             self.policy.authorize("state_writer", 388, gateway)
+        trusted = McpTrustedContext(read, 388, 6236, allowed_operations=frozenset({'state_writer'}))
+        gateway = GitLabMcpGateway(read, trusted_context=trusted)
+        self.assertEqual(self.policy.authorize("state_writer", 388, gateway), 83)
+        self.assertEqual(calls, [{'projectId': '388', 'mrIid': 6236}])
         observed["source"] = "mr-comment"
         with self.assertRaises(StorageReadError):
             trusted.get_current_user()
