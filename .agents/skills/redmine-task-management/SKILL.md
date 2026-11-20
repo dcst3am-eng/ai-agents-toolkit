@@ -118,6 +118,27 @@ template text, or unrelated code completion.
    Independently requested time may be logged at any point during work,
    including before issue edits or handoff.
 
+## Private review notes
+
+Publish Redmine notes about code review or merge request review as private.
+This covers review requests and handoffs with a note, findings, questions,
+verdicts, and re-review summaries, including notes supplied by a YAML route.
+
+Before submitting the note, establish that the connected MCP forwards the
+private-note flag and that its Redmine identity can set private notes in the
+target project (`set_notes_private`). Redmine can ignore the flag if the
+identity lacks permission. If either capability cannot be established, keep
+the note as a draft and stop the operation that would publish it.
+
+Send `notes` and `private_notes: true` together in `fields` of
+`update_redmine_issue` when supported by the connected tool. `is_private`
+controls issue visibility. Read back the new journal entry with
+`get_redmine_issue` (including journals) or `get_private_notes` when available.
+Confirm both the intended note and `private_notes: true` before reporting
+success. If the flag is false, report the public posting. If the journal or
+flag is unavailable, report visibility as unverified. In either case, stop
+the route and reconcile before any retry.
+
 ## Operations and boundaries
 
 - **Task list:** page `list_redmine_issues` in the requested scope; use `"me"`
@@ -132,6 +153,9 @@ template text, or unrelated code completion.
   verify status **and** assignee after the update.
 - **Comments / questions:** only post on explicit request or a selected route;
   “добавь вопросы” means a note only, not a silent transfer to the author.
+- **Return from MR review:** for a parent-authorized UER handoff, follow the
+  [operation recipes](references/operations.md), under “Return to development
+  after MR review”.
 - **Create task, bug, subtask:** use the applicable project template; resolve
   requested/required content and defaults before `create_redmine_issue`;
   verify the newly created issue and parent relation where specified.

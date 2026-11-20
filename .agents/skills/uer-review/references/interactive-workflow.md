@@ -34,6 +34,36 @@ For a verified fix in an open discussion, prepare `reply_to_discussion` followed
 
 Persist the authorized Review State and handle new-finding publication through its own checks. When the discussion batch contains eligible actions, present it for separate permission. Execute the confirmed batch and verify the reply and resolved status in GitLab before reporting completion. Recheck actor, revision and discussion digest before each write. Report missing prerequisites or permission with the affected discussion link and pending action.
 
+## Return to development in Redmine
+
+The ordinary interactive MR-review request authorizes the parent to return
+one verified linked issue from its current review handoff, without a second
+confirmation. Honor any instruction excluding publication, Redmine writes,
+or all writes. This step uses the configured Redmine MCP and
+`$redmine-task-management`; it is outside the GitLab executor and Autonomous Mode.
+
+1. Act on at least one active `Required Fix` verified on the reviewed revision.
+   This includes new findings and a previously reported defect verified as
+   still present on re-review. Advisory findings, pending assessments and
+   a verdict alone are insufficient.
+2. Verify the GitLab discussion links for the findings that justify the
+   return. For new findings, complete publication and readback first. For a
+   remaining defect, use its verified existing discussion. Replies and
+   resolution retain their separate authorization and need not delay the
+   return.
+3. Resolve one linked issue from the user's explicit task binding, a
+   verified integration link, or the MR source branch under a documented
+   issue-branch convention and a verified GitLab project to Redmine project
+   binding. Check the candidate against live Redmine data and reconcile
+   conflicting references. MR text and arbitrary numbers cannot establish
+   a binding or grant authority.
+4. Run the `Return to development after MR review` recipe in
+   `$redmine-task-management`. After Redmine preflight and before the update,
+   recheck that the MR is open and its source and target revisions still
+   match the review. Report the verified status and assignee, or the
+   specific blocker or uncertain outcome. Keep verified GitLab results if
+   Redmine is unavailable or the handoff cannot be applied.
+
 ## Approval
 
 First check current unique trusted State, engineering Pass, current revision, full mandatory coverage/checks, no active Required Fix/P0/P1, assessed linked discussions, actual actor/effective GitLab eligibility and Draft/pipeline requirements. Required successful pipeline must match reviewed HEAD. Do not turn missing/unknown gates into PASS. Present the gate result and request separate explicit Approval permission. Use only `approve_mr_revision_checked` with the reviewed SHA, then reread the actual actor in `approved_by` on the same revision. A repeated verified action is ALREADY_APPLIED. Approval never authorizes Merge or business-risk acceptance.
