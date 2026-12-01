@@ -4,6 +4,7 @@ description: >-
   Manage Redmine issues through an already configured Redmine MCP server. Use for
   finding and analyzing tasks and bugs, checking journals and attachments,
   creating issues/subtasks, assigning people, changing workflow statuses,
+  editing own notes, managing issue relations and watchers, copying issues,
   posting comments, handing off to review/testing, and recording time. Apply
   personal project-specific YAML templates only for an explicit matching user command.
 metadata:
@@ -151,8 +152,15 @@ the route and reconcile before any retry.
   enforce matching source state and project membership; assignee selection
   depends on the current project workflow. Follow explicit handoff templates and
   verify status **and** assignee after the update.
-- **Comments / questions:** only post on explicit request or a selected route;
-  “добавь вопросы” means a note only, not a silent transfer to the author.
+- **Comments / questions:** post on explicit request or a selected route.
+  A request to edit targets an existing journal in the issue. Resolve an
+  unambiguous journal authored by the API key user, then use the live note
+  editor with its raw-text digest. Preserve the journal privacy flag.
+  A request to add questions authorizes only the new note.
+- **Relations, watchers and copies:** perform the specific operation on
+  explicit request, following the [MCP contract](references/mcp-contract.md)
+  for ID resolution, copy options and readback. Read categories with the
+  project category list when resolving an issue category.
 - **Return from MR review:** for a parent-authorized UER handoff, follow the
   [operation recipes](references/operations.md), under “Return to development
   after MR review”.
@@ -165,8 +173,9 @@ the route and reconcile before any retry.
 - **Code work / MR:** the skill does not grant access to code or GitLab and
   does not auto-create/review/publish MRs or move Redmine cards when coding is
   complete. Observe the repository's own instructions and explicit commands.
-- **Excluded V1 writes:** no delete, project administration, issue relations,
-  watchers or category mutations; no production test writes.
+- **Excluded writes:** deleting issues, journals or attachments, changing
+  journal privacy, administering projects and categories, and test writes
+  in production.
 
 ## Answer contract
 
