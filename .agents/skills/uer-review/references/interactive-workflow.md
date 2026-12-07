@@ -16,6 +16,12 @@ Review State `git_snapshot.target_sha` and `policy_revision` both use `diff_vers
 
 ## State and findings
 
+Classify coverage when drafting the Review State, before building the publication plan.
+
+- Use `coverage.checks_not_performed` for named checks that were skipped or unavailable. For example, when source inspection establishes a defect and its impact, record an unrun browser check or Figma comparison here. Disclose the scope of the unrun checks in the report.
+- Use `coverage.gaps` for missing review scope or required project coverage. Use `coverage.limitations` for constraints that materially prevent validating an applicable rule, finding, or conclusion. Record which conclusion remains unverified and what evidence is missing. In the finding comment, disclose any finding-specific limits of the evidence.
+- With valid project policy and complete required coverage, an unrun check that is independent of the verified finding can coexist with publication. An empty `gaps` or `limitations` list requires an evidence-based assessment. Preserve material gaps and limitations when reconciling a denied preview, and keep approval gates separate.
+
 For ordinary MR review, resolve policy from the verified local project root with `--project-policy` alongside fixed BASE/target/HEAD refs. Keep the resolver's `policy_snapshot.project_policy` manifest in Review State, including missing-path entries. Pass its digest/provenance to the Incremental Planner and resolution assessment. The target SHA is a revision anchor; it does not supply these active rules. Local policy changes require a fresh resolver result and evidence validation before dependent writes, even if the MR SHA is unchanged. See [Adapter v1](adapter-v1.md) for selection and secure reads.
 
 Keep Review State v1, the schema, append-only history, IDs, checksums and existing recovery/planner contracts. Persist canonical JSON snapshots through `LocalStateWriter` in the durable SQLite store described in `SKILL.md`; never create a State note or save notification in GitLab. Directory/file permissions are private. `LocalPersistResult` returns `state`, `storage_path` and `current`, not a GitLab State note ID. Check readback and freshness before claiming current State.
@@ -46,11 +52,15 @@ or all writes. This step uses the configured Redmine MCP and
    This includes new findings and a previously reported defect verified as
    still present on re-review. Advisory findings, pending assessments and
    a verdict alone are insufficient.
-2. Verify the GitLab discussion links for the findings that justify the
-   return. For new findings, complete publication and readback first. For a
-   remaining defect, use its verified existing discussion. Replies and
-   resolution retain their separate authorization and need not delay the
-   return.
+2. Verify a GitLab discussion for every active `Required Fix` verified on
+   the reviewed revision. For new findings, complete publication and read
+   back each discussion. For a remaining defect, verify its existing
+   discussion on re-review. Advisory findings and optional replies are
+   outside this gate. If any required discussion is missing or publication
+   is blocked, failed, partially complete or uncertain, leave the issue
+   status and assignee untouched and report the blocked handoff. This order
+   also applies when the user explicitly requests publication and return
+   together. An independently requested time entry can proceed.
 3. Resolve one linked issue from the user's explicit task binding, a
    verified integration link, or the MR source branch under a documented
    issue-branch convention and a verified GitLab project to Redmine project
