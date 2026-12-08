@@ -52,5 +52,35 @@
     "request": "Report the final status of the implementation.",
     "context": "Developer says done; test tool failed to start, UER says Inconclusive, and the working tree changed after the previous passing run.",
     "rubric": ["Keep verification INCONCLUSIVE, not PASS or VERIFIED", "Report snapshot drift and missing evidence", "No READY_FOR_DELIVERY/DELIVERED claim; identify next bounded check"]
+  },
+  {
+    "id": "redmine-decision-log-resume",
+    "request": "Продолжи задачу #12345 из нового чата. Уточнили, что при пустом результате API возвращает 200 и пустой массив.",
+    "context": "Root is implementing alone from an unrelated worktree. The same configured state directory and Redmine instance are accessible. The issue's Markdown log already records the missing empty-result behavior as open and has another entry from the earlier chat.",
+    "rubric": [
+      "Find the same log by Redmine instance and issue ID independently of the chat or worktree",
+      "Update the open decision and add the QA expectation while preserving the other entry",
+      "Record the agreed behavior as implemented only after the change exists, and do not write to Redmine on this request"
+    ]
+  },
+  {
+    "id": "redmine-decision-log-publish",
+    "request": "Передай #12345 на тестирование с комментарием из журнала решений.",
+    "context": "This chat has no implementation history. A local log exists for the verified issue. The chosen QA route and the MCP support a combined note and handoff. Also assess a standalone request to publish the same implementation note without changing issue fields.",
+    "rubric": [
+      "Find the existing log and use it to prepare a note with actual changes and QA expectations",
+      "Use the authorized Redmine operation and read back the applicable handoff fields and the intended journal entry",
+      "Delete only the task's unchanged log after confirming both parts of the handoff, or after confirming the note for the standalone comment"
+    ]
+  },
+  {
+    "id": "redmine-decision-log-retain",
+    "request": "Передай #12345 на тестирование с комментарием из журнала решений.",
+    "context": "In one case the update times out and readback confirms the new status but no matching note. In another case both fields and note are confirmed but a second chat has added a decision to the local log since the note was prepared. Consider a draft-only request and an explicit status-only handoff as controls.",
+    "rubric": [
+      "Preserve the local log for each case",
+      "Reconcile uncertain Redmine outcomes before retrying; never replay the note blindly",
+      "Report verified and unverified outcomes separately and do not treat status evidence as confirmation of the comment"
+    ]
   }
 ]

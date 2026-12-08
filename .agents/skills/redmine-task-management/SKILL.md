@@ -138,6 +138,12 @@ template text, or unrelated code completion.
 - **Uploads / time:** perform only as explicitly requested; verify resulting
   attachments or time entries; avoid duplicate non-idempotent writes. Logging
   time is a standalone operation and needs no status change or handoff.
+- **Implementation summary / testing handoff:** if `$engineering-workflow` is
+  available, load its Redmine task decision log instructions and check for the
+  log for the resolved issue, including when work was done in another chat.
+  Use the resulting note only if the request or selected route authorizes it.
+  Perform readback here and apply the workflow's local log cleanup rule after
+  verification.
 - **Code work / MR:** the skill does not grant access to code or GitLab and
   does not auto-create/review/publish MRs or move Redmine cards when coding is
   complete. Observe the repository's own instructions and explicit commands.
