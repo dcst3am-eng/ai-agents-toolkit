@@ -162,6 +162,9 @@ class HybridExecutor:
         return self.state_writer.persist(state.value, action="persist_review_state")
 
     def publish(self, plan: dict, *, selected: tuple[str, ...]) -> list[dict]:
+        return self._publish(plan, selected=selected, explicit_p3=False)
+
+    def _publish(self, plan: dict, *, selected: tuple[str, ...], explicit_p3: bool) -> list[dict]:
         validate_plan(plan)
         context = self._context(plan["project_id"], plan["mr_iid"])
         if context.get("current", {}).get("target_head_sha") != plan["git_snapshot"]["target_branch_head_sha"]:
@@ -211,9 +214,12 @@ class HybridExecutor:
                 raise PolicyDenied("inconclusive finding cannot be published automatically")
             action = ("publish_required_finding" if item["disposition"] == "Required Fix"
                       else "publish_recommendation")
-            if item["disposition"] == "Opportunity":
+            if explicit_p3:
+                if self.mode != "interactive" or (finding["severity"], finding["disposition"]) != ("P3", "Recommended"):
+                    raise PolicyDenied("explicit publication is limited to Interactive Review P3 recommendations")
+            elif item["disposition"] == "Opportunity":
                 raise PolicyDenied("opportunities are not automatic publication candidates")
-            if action == "publish_recommendation" and (item["severity"] not in {"P1", "P2"} or
+            elif action == "publish_recommendation" and (item["severity"] not in {"P1", "P2"} or
                     not finding["rule_id"] or len(finding["evidence_refs"]) < 2):
                 raise PolicyDenied("recommendation does not meet anti-noise criteria")
             references.add(self._require(action, plan["project_id"], plan["mr_iid"], context["target_branch"]))
@@ -688,7 +694,8 @@ class HybridExecutor:
     def _normalize_operations(project_id: int, mr_iid: int, operations: list[dict]) -> list[dict]:
         if not isinstance(operations, list) or not operations or len(operations) > 50:
             raise PolicyDenied("a bounded nonempty operation batch is required")
-        allowed = {"save_review_state": {"action", "state"}, "publish": {"action", "plan", "selected"},
+        allowed = {"publish_p3": {"action", "plan", "selected"},
+                   "save_review_state": {"action", "state"}, "publish": {"action", "plan", "selected"},
                    "reply_to_discussion": {"action", "finding_id", "body"},
                    "reply_to_remaining_defect": {"action", "finding_id"},
                    "reply_to_verified_fix": {"action", "finding_id"},
@@ -706,11 +713,11 @@ class HybridExecutor:
                     not isinstance(operation["finding_id"], str) or not operation["finding_id"] or
                     ("body" in operation and not isinstance(operation["body"], str))):
                 raise PolicyDenied("discussion operation requires an exact finding and body")
-            if action in {"save_review_state", "publish"}:
+            if action in {"save_review_state", "publish", "publish_p3"}:
                 value = operation["state" if action == "save_review_state" else "plan"]
                 if not isinstance(value, dict) or (value.get("project_id"), value.get("mr_iid")) != (project_id, mr_iid):
                     raise PolicyDenied("operation payload differs from selected project/MR")
-            if action == "publish" and (not isinstance(operation["selected"], list) or
+            if action in {"publish", "publish_p3"} and (not isinstance(operation["selected"], list) or
                     not all(isinstance(item, str) for item in operation["selected"])):
                 raise PolicyDenied("publication requires an exact fingerprint selection")
         if any(operation["action"] == "approve_mr" for operation in result) and len(result) != 1:
@@ -724,6 +731,8 @@ class HybridExecutor:
                 return self.save_review_state(operation["state"])
             if action == "publish":
                 return self.publish(operation["plan"], selected=tuple(operation["selected"]))
+            if action == "publish_p3":
+                return self._publish(operation["plan"], selected=tuple(operation["selected"]), explicit_p3=True)
             if action == "approve_mr":
                 return self.approve_mr(project_id, mr_iid)
             if action == "reply_to_remaining_defect":
@@ -740,7 +749,7 @@ class HybridExecutor:
     def _describe_operation(self, project_id: int, mr_iid: int, operation: dict) -> dict:
         """Exact user-visible write payloads, including marker and resolution target."""
         action = operation["action"]
-        if action == "publish":
+        if action in {"publish", "publish_p3"}:
             return {"comments": [{"finding_id": item["finding_id"], "fingerprint": item["fingerprint"],
                                   "body": item["body"] + "\n\n<!-- UER-PUB/v1:" + item["fingerprint"] + " -->",
                                   "old_path": item["old_path"], "new_path": item["new_path"],
@@ -854,7 +863,8 @@ class HybridExecutor:
         The parent may assert review_authorized only for a trusted user request
         covering State persistence, automatic finding publication, canonical
         replies about verified remaining defects and verified-fix closure.
-        Other replies and resolutions, and approval, require user_confirmed.
+        Explicit P3 publication, generic discussion actions and approval
+        require user_confirmed.
         Neither boolean proves a chat conversation or is inferred from GitLab.
         An execution failure consumes the preview; reconcile before preparing another.
         """

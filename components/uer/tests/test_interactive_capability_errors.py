@@ -47,6 +47,16 @@ class InteractiveCapabilityErrorTests(unittest.TestCase):
         self.assertEqual(self.fixture.gateway.posts, 0)
         self.assertEqual(len(self.fixture.fixture.repo.list_history(388, 6236).history), 1)
 
+    def test_explicit_p3_reports_its_operation_when_the_inline_tool_is_missing(self):
+        fixture = workflow.ExplicitP3PublicationTests()
+        fixture.setUp()
+        operation = fixture.p3_publication()
+        self.executor = fixture.e
+        self.executor.interactive_write_tools = INTERACTIVE_WRITE_TOOLS - {INLINE_DISCUSSION}
+        response = self.request("prepare", operations=[operation])
+        self.assert_missing_inline_tool(response, "publish_p3")
+        self.assertEqual(fixture.h.gateway.posts, 0)
+
     def test_prepare_uses_the_explicit_public_operation_name(self):
         fixture = resolution.FindingResolutionTests()
         fixture.setUp()

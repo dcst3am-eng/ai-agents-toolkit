@@ -25,8 +25,20 @@
 6. The direct user can override a template's default target/assignee, but an
    explicit conflict with required scope/status/approval conditions requires
    resolution, not silent bypass.
-7. If a valid configured template set has no match, follow the stated **single direct action** if it is
-   already unambiguous and authorized; otherwise ask for its missing target.
+7. If a valid configured template set has no match, follow the stated **single
+   direct action** when it is unambiguous and authorized. Ask for any missing
+   target or required input after resolving the applicable defaults.
+8. For direct `create_task` with no explicit assignment and no applicable
+   template for the project and operation, assign the task to the requester.
+   An absent or empty template directory counts as no match for an explicitly
+   requested direct creation. Template-based requests and unreadable, invalid,
+   or ambiguous template configurations still require resolution before a write.
+   Confirm the Redmine account belongs to the human requester and verify their
+   project membership. Pass the confirmed numeric `assigned_to_id` in the
+   creation call and verify the assignee by reading back the new issue.
+   Resolve any uncertainty about the requester's account or project membership
+   before creation. Apply the preflight rules below for assignee eligibility,
+   including when Redmine provides no eligibility preview.
 
 The offline route preview tests exact phrases and static scopes. Fuzzy language
 interpretation, live workflow permissions and current project data **cannot**
