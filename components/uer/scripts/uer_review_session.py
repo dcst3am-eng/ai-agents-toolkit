@@ -10,15 +10,19 @@ import argparse
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import tomllib
 
 COMPONENT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(COMPONENT), str(COMPONENT / "src")]
 
+from scripts.uer_operator_publication import McpCapabilityMismatch  # noqa: E402
 from uer_hybrid.operator_runner import connected_interactive_executor  # noqa: E402
 from uer_hybrid.policy import PolicyDenied  # noqa: E402
+from uer_hybrid.service import BatchRevisionChanged, McpCapabilityMissing  # noqa: E402
 from uer_state.local import LocalPersistResult  # noqa: E402
+from uer_state.validation import InvalidPolicyRevision  # noqa: E402
 
 MAX_MESSAGE_BYTES = 4_000_000
 
@@ -57,6 +61,23 @@ def respond(value: dict) -> None:
     print(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=_result_json), flush=True)
 
 
+def load_operations(path: str) -> list:
+    if not isinstance(path, str) or not Path(path).is_absolute():
+        raise ValueError("operations_file must be an absolute path")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("operations_file must be a private regular file owned by the parent user")
+        raw = source.read(MAX_MESSAGE_BYTES + 1)
+    if len(raw) > MAX_MESSAGE_BYTES:
+        raise ValueError("operations_file exceeds the message size limit")
+    operations = json.loads(raw)
+    if not isinstance(operations, list):
+        raise ValueError("operations_file must contain a JSON array")
+    return operations
+
+
 def serve(executor, project_id: int, mr_iid: int) -> None:
     while True:
         raw = sys.stdin.buffer.readline(MAX_MESSAGE_BYTES + 1)
@@ -77,8 +98,16 @@ def serve(executor, project_id: int, mr_iid: int) -> None:
                           "duplicate_note_ids": list(history.duplicate_note_ids)}
             elif method == "prepare" and set(request) == {"method", "operations"}:
                 result = executor.prepare_batch(project_id, mr_iid, request["operations"])
-            elif method == "execute" and {"method", "preview"} <= set(request) <= {"method", "preview", "user_confirmed", "review_authorized"}:
-                result = executor.execute_batch(request["preview"], user_confirmed=request.get("user_confirmed", False),
+            elif method == "prepare" and set(request) == {"method", "operations_file"}:
+                result = executor.prepare_batch(project_id, mr_iid, load_operations(request["operations_file"]))
+            elif method == "execute":
+                if set(request) - {"method", "user_confirmed", "review_authorized"} not in ({"preview"}, {"batch_id"}):
+                    raise ValueError("execute requires exactly one preview or batch_id")
+                binding = request.get("batch_id", request.get("preview"))
+                expected_type = str if "batch_id" in request else dict
+                if not isinstance(binding, expected_type):
+                    raise ValueError("invalid batch binding")
+                result = executor.execute_batch(binding, user_confirmed=request.get("user_confirmed", False),
                                                 review_authorized=request.get("review_authorized", False))
             elif method == "close" and set(request) == {"method"}:
                 respond({"result": "closed"})
@@ -86,6 +115,10 @@ def serve(executor, project_id: int, mr_iid: int) -> None:
             else:
                 raise ValueError("unsupported session message")
             respond({"result": result})
+        except McpCapabilityMissing as exc:
+            respond({"error": {"code": "MCP_CAPABILITY_MISSING", "operation": exc.operation, "tool": exc.tool}})
+        except (BatchRevisionChanged, InvalidPolicyRevision) as exc:
+            respond({"error": {"code": type(exc).__name__, "message": str(exc)}})
         except (PolicyDenied, ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
             # Arbitrary tool errors/payloads may contain sensitive text. Detailed
             # technical checks are in the bounded preview, not raw exceptions.
@@ -103,17 +136,24 @@ def main() -> None:
     parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--prior-policy-scope", choices=("none", "applicable", "unknown"), default="none")
     args = parser.parse_args()
+    reason = "PRIOR_POLICY_SCOPE_UNRESOLVED"
     try:
         if args.prior_policy_scope != "none":
             raise PolicyDenied("prior signed policy applicability must be resolved")
+        reason = "MCP_CONFIGURATION_INVALID"
         command, env = load_stdio_server(args.codex_config, args.mcp_server)
+        reason = "MCP_CONNECTION_OR_CONTEXT_UNAVAILABLE"
         with connected_interactive_executor(command=command, env=env,
                 project_id=args.project_id, mr_iid=args.mr_iid,
                 state_root=args.state_dir,
                 prior_policy_scope=args.prior_policy_scope) as executor:
             serve(executor, args.project_id, args.mr_iid)
+    except McpCapabilityMismatch as exc:
+        respond({"error": {"code": "SESSION_UNAVAILABLE", "reason": "MCP_CAPABILITY_MISMATCH",
+                           "message": str(exc), **exc.diagnostics}})
+        raise SystemExit(1)
     except (PolicyDenied, ValueError, TypeError, KeyError, OSError, RuntimeError):
-        respond({"error": {"code": "SESSION_UNAVAILABLE",
+        respond({"error": {"code": "SESSION_UNAVAILABLE", "reason": reason,
                            "message": "Verify existing stdio MCP configuration, controlled tools and trusted workflow scope."}})
         raise SystemExit(1)
 

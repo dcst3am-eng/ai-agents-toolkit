@@ -43,19 +43,24 @@ class InteractiveTests(unittest.TestCase):
         self.assertEqual(self.h.gateway.posts, 1)
 
     def test_changed_preview_revision_target_actor_or_state_requires_new_confirmation(self):
-        for change in ('payload', 'head', 'target', 'actor', 'state'):
+        for change in ('payload', 'head', 'target', 'target_head', 'actor', 'state'):
             with self.subTest(change=change):
                 self.setUp(); preview = self.prepare(self.publication())
                 if change == 'payload': preview['operations'][0]['plan']['items'][0]['body'] += ' changed'
                 if change == 'head': self.h.gateway.source['current']['mr_head_sha'] = 'f'*40
                 if change == 'target': self.h.gateway.source['target_branch'] = 'different-target'
+                if change == 'target_head': self.h.gateway.source['current']['target_head_sha'] = 'f'*40
                 if change == 'actor': self.h.gateway.get_current_user = lambda: {'id': 99, 'state': 'active', 'locked': False}
                 if change == 'state':
                     state = copy.deepcopy(self.h.fixture.value)
                     state.update(snapshot_id='other', review_id='other-review', iteration=2,
                                  parent_snapshot_id=self.h.fixture.state.snapshot_id)
                     self.h.fixture.repo.save_snapshot(state)
-                with self.assertRaises(PolicyDenied): self.e.execute_batch(preview, user_confirmed=True)
+                if change == 'target_head':
+                    with self.assertRaisesRegex(PolicyDenied, 'target_branch_head_sha'):
+                        self.e.execute_batch(preview, user_confirmed=True)
+                else:
+                    with self.assertRaises(PolicyDenied): self.e.execute_batch(preview, user_confirmed=True)
                 self.assertEqual(self.h.gateway.posts, 0)
 
     def test_generic_policy_missing_is_valid_but_invalid_fails_closed(self):
@@ -108,6 +113,34 @@ class InteractiveTests(unittest.TestCase):
         self.h.gateway.source['current']['mr_head_sha'] = 'f'*40
         with self.assertRaises(PolicyDenied): self.prepare(operation)
         self.assertEqual(self.h.gateway.posts, 0)
+
+    def test_target_tip_drift_requires_fresh_state_and_plan_with_original_start(self):
+        operation = self.publication()
+        preview = self.prepare(operation)
+        fixture = self.h.fixture
+        self.h.gateway.source['current']['target_head_sha'] = 'f' * 40
+        with self.assertRaisesRegex(PolicyDenied, 'target_branch_head_sha'):
+            self.e.execute_batch(preview, review_authorized=True)
+        with self.assertRaisesRegex(PolicyDenied, 'target_branch_head_sha'):
+            self.prepare(operation)
+        self.assertEqual(self.h.gateway.posts, 0)
+
+        state = copy.deepcopy(fixture.value)
+        state.update(snapshot_id='revalidated-target', review_id='revalidated-target', iteration=2,
+                     parent_snapshot_id=fixture.state.snapshot_id)
+        state['git_snapshot']['target_branch_head_sha'] = 'f' * 40
+        reviewed = fixture.repo.validate_snapshot(state)
+        context = self.h.gateway.get_review_context(*reviewed.mr)
+        patches = fixture.planner.read_patches(self.h.gateway, reviewed, context)
+        plan = fixture.planner.plan(reviewed, context, patches, [fixture.proposal()])
+        self.assertEqual(plan['git_snapshot']['start_sha'], state['git_snapshot']['policy_revision'])
+        self.assertEqual(plan['git_snapshot']['head_sha'], preview['revision']['head_sha'])
+        self.assertNotEqual(plan['plan_digest'], operation['plan']['plan_digest'])
+        fresh = self.prepare({'action': 'save_review_state', 'state': state},
+                             {'action': 'publish', 'plan': plan, 'selected': [plan['items'][0]['fingerprint']]})
+        result = self.e.execute_batch(fresh, review_authorized=True)
+        self.assertEqual(result[1][0]['status'], 'PUBLISHED')
+        self.assertEqual(self.h.gateway.posts, 1)
 
     def test_state_save_then_publication_preview_has_no_write(self):
         state = copy.deepcopy(self.h.fixture.value)
@@ -219,6 +252,17 @@ class ExplicitP3PublicationTests(unittest.TestCase):
         repeated = self.e.execute_batch(self.prepare(operation), user_confirmed=True)
         self.assertEqual(repeated[0][0]['status'], 'ALREADY_PUBLISHED')
         self.assertEqual(self.h.gateway.posts, 1)
+
+    def test_ordinary_review_cannot_authorize_p3_in_a_state_batch(self):
+        operation = self.p3_publication()
+        state = copy.deepcopy(self.h.fixture.value)
+        state.update(snapshot_id='follow-up-with-p3', review_id='follow-up-with-p3', iteration=2,
+                     parent_snapshot_id=self.h.fixture.state.snapshot_id)
+        preview = self.prepare({'action': 'save_review_state', 'state': state}, operation)
+        with self.assertRaises(PolicyDenied):
+            self.e.execute_batch(preview, review_authorized=True)
+        self.assertEqual(len(self.h.fixture.repo.list_history(388, 6236).history), 1)
+        self.assertEqual(self.h.gateway.posts, 0)
 
     def test_ordinary_and_autonomous_publication_keep_p3_restriction(self):
         operation = self.p3_publication()

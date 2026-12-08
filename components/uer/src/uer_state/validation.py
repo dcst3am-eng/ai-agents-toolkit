@@ -21,6 +21,10 @@ DECISION_VALIDATOR = Draft202012Validator(DECISION_SCHEMA, format_checker=Format
 SENSITIVE = re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:glpat-|AKIA[0-9A-Z]{16}\b|sk-[A-Za-z0-9]{20,})|authorization\s*:\s*bearer|diff --git |@@ .+ @@", re.IGNORECASE)
 
 
+class InvalidPolicyRevision(StateError):
+    """The State policy anchor disagrees with the selected diff version."""
+
+
 def canonical_bytes(value: dict) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
 
@@ -45,7 +49,8 @@ def validate_state(value: dict) -> ReviewState:
         raise StateError("snapshot cannot parent itself")
     if value["reviewer"]["review_mode"] == "git_snapshot":
         if value["git_snapshot"]["policy_revision"] != value["git_snapshot"]["target_sha"]:
-            raise StateError("policy revision must identify target snapshot")
+            raise InvalidPolicyRevision("policy_revision must equal target_sha (START of the selected diff version). "
+                                        "Store the current target branch tip in target_branch_head_sha.")
         if value["git_snapshot"]["code_revision"] != value["git_snapshot"]["head_sha"]:
             raise StateError("code revision must identify reviewed head")
     if value["verdict"]["engineering"] == "Pass":

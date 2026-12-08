@@ -59,6 +59,38 @@ return status, reachable transition and complete comment. Post comment,
 status and assignee in one update, verify all three, then stop. No generic
 return-to-author status is assumed. `добавь вопросы` alone is note-only.
 
+## Return to development after MR review
+
+Use the verified linked issue and current MR findings from the authorized UER
+parent. Read the issue with journals and identify the latest transition into
+its current code-review status. Verify that it was a handoff from the
+project's development status, such as `В работе` → `Code review`. Use the
+status IDs and the individual Redmine assignee immediately before that
+handoff. Recover the assignee from the `assigned_to_id` history. If status
+and assignment changed separately, group journal entries only when the
+evidence ties them to the same handoff. If a nearby assignment change may
+be part of the handoff and the history cannot establish that, stop without
+reassigning. Use the assignee active at the status change only when assignment
+was unchanged across the handoff. The issue creator, MR author and journal
+author are insufficient on their own.
+
+Check project membership, the allowed transition and any required fields.
+If readback already shows this handoff was returned, report it as already
+applied. If the issue otherwise left review, the developer cannot be
+identified, or the intended transition is ambiguous, report the current state
+without an update. Re-read immediately before writing and stop if the handoff
+changed. A new handoff into review starts a new cycle.
+
+Send the development `status_id` and verified `assigned_to_id` together in
+one `update_redmine_issue`. Include one short note linking the GitLab
+discussions only if the private-note preflight in `SKILL.md` is satisfied.
+When privacy cannot be established, keep the optional note as a draft and
+perform the authorized transition and assignment on their own. Report that
+the note was left as a draft. A user request that requires the note as part
+of the handoff remains subject to its privacy preflight. Read back status,
+assignee and any posted private note. Stop and reconcile uncertain or partial
+outcomes before attempting another write.
+
 ## Create task / bug / subtask
 
 Resolve project, tracker and any project-specific template. For a bug, request

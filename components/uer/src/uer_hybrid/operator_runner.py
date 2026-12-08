@@ -11,7 +11,7 @@ from uer_state.mcp_gateway import GitLabMcpGateway, McpTrustedContext, ToolCall
 from uer_publication.operator_runner import _only
 
 from .policy import PolicyAuthority
-from .service import HybridExecutor
+from .service import HybridExecutor, McpCapabilityMissing
 
 
 INTERACTIVE_WRITE_TOOLS = frozenset({"create_mr_inline_discussion",
@@ -97,7 +97,8 @@ def build_executor(*, project_id: int, mr_iid: int, mcp_call: ToolCall | None = 
     if not isinstance(write_tools, frozenset) or not write_tools <= INTERACTIVE_WRITE_TOOLS:
         raise PolicyDenied("unknown interactive MCP write capability")
     context = McpTrustedContext(mcp_call, project_id, mr_iid,
-        allowed_operations=frozenset({"state_writer"} | {_TOOL_OPERATIONS[tool] for tool in write_tools}))
+        allowed_operations=frozenset({"state_writer"} | {_TOOL_OPERATIONS[tool] for tool in write_tools}),
+        retry_tool_error=True)
     # Reuse identity validation against the current MCP user, never an operator
     # actor allowlist or a second identity registry.
     gateway = GitLabMcpGateway(mcp_call, trusted_context=context)
@@ -146,12 +147,18 @@ def connected_interactive_executor(*, command: list[str], project_id: int, mr_ii
     from scripts.uer_operator_publication import McpProcess
     if write_tools is not None and (not isinstance(write_tools, frozenset) or not write_tools <= INTERACTIVE_WRITE_TOOLS):
         raise PolicyDenied("unknown interactive MCP write capability")
-    process = McpProcess(command, write_tools,
+    process = McpProcess(command, write_tools, interactive=True,
                          **({"allowed_write": INTERACTIVE_WRITE_TOOLS} if write_tools is None else {}),
                          **({"env": env} if env is not None else {}))
     observed = frozenset(process.tool_names & INTERACTIVE_WRITE_TOOLS) if write_tools is None else write_tools
+
+    def call(name: str, arguments: dict) -> dict:
+        if name == "get_mr_review_context_page" and name not in process.tool_names:
+            raise McpCapabilityMissing("get_review_context", name)
+        return process.call(name, arguments)
+
     try:
-        yield build_executor(project_id=project_id, mr_iid=mr_iid, mcp_call=process.call,
+        yield build_executor(project_id=project_id, mr_iid=mr_iid, mcp_call=call,
                              write_tools=observed, state_root=state_root)
     finally:
         process.close()

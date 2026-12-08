@@ -1,18 +1,26 @@
 """Phase 4.5 deterministic resolution gates over synthetic discussions."""
 
 import copy
+import hashlib
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from jsonschema import Draft202012Validator
 
 import test_incremental_review as incremental_fixture
+from test_hybrid_policy import Gateway
+from test_publication import Writer
+from test_review_state import finding
+from uer_hybrid import HybridExecutor, PolicyDenied
 from uer_incremental import ContextRead, PolicySnapshot, plan_review
 from uer_resolution import (Interpretation, TechnicalAssessment, propose_resolution,
                             record_human_decision, record_proposal)
-from uer_state import StateError
+from uer_state import StateError, UnknownWriteOutcome
 from uer_state.codec import encode_note
+from uer_state.gitlab import IdentityPolicy
+from uer_state.validation import canonical_bytes
 from uer_publication.comments import render_resolution
 
 
@@ -40,6 +48,7 @@ class FindingResolutionTests(unittest.TestCase):
 
     def technical(self, result="fixed_verified", **overrides):
         data = dict(result=result, head_sha=self.f.head, policy_revision=self.f.base,
+                    target_branch_head_sha=self.context["current"]["target_head_sha"],
                     evidence_refs=("git:fixed:A.vue",), checks=("read fixed branch and caller",),
                     counterarguments=("old failure path no longer reachable",),
                     previous_evidence_checked=True, policy_checked=True)
@@ -58,6 +67,7 @@ class FindingResolutionTests(unittest.TestCase):
         record = self.proposal()
         schema = json.loads((ROOT / "contracts/finding-resolution-v1.schema.json").read_text())
         self.assertEqual(list(Draft202012Validator(schema).iter_errors(record)), [])
+        self.assertEqual(record["git_snapshot"]["target_branch_head_sha"], self.context["current"]["target_head_sha"])
         self.assertEqual((record["proposed_status"], record["approval"], record["needs_human_approval"]),
                          ("resolved", None, True))
 
@@ -73,6 +83,225 @@ class FindingResolutionTests(unittest.TestCase):
 
     def test_claimed_fix_with_defect_present_stays_open(self):
         self.assertEqual(self.proposal(result="defect_present")["proposed_status"], "open")
+
+    def test_code_recheck_without_developer_reply_can_verify_fix(self):
+        self.context["discussions"][0]["notes"].pop()
+        record = self.proposal(interpretation=Interpretation((), "recheck", ()))
+        self.assertEqual(record["reply_versions"], [])
+        self.assertEqual(record["proposed_status"], "resolved")
+        executor, gateway = self.discussion_executor(record)
+        operations = [{"action": action, "finding_id": record["id"]}
+                      for action in ("reply_to_discussion", "resolve_discussion")]
+        preview = executor.prepare_batch(388, 6199, operations)
+        with self.assertRaises(PolicyDenied):
+            executor.execute_batch(preview, review_authorized=True)
+        self.assertEqual((gateway.replies, gateway.resolutions), (0, 0))
+        self.assertEqual([result["status"] for result in executor.execute_batch(preview, user_confirmed=True)],
+                         ["REPLIED", "RESOLVED"])
+        self.assertTrue(gateway.discussions[0]["notes"][0]["resolved"])
+        self.assertEqual(self.f.states.load_latest(388, 6199).latest.value["verdict"]["engineering"],
+                         "Changes required")
+
+    def test_review_request_replies_and_resolves_verified_fix_once(self):
+        self.context["discussions"][0]["notes"].pop()
+        record = self.proposal(interpretation=Interpretation((), "recheck", ()))
+        executor, gateway = self.discussion_executor(record)
+        operations = [{"action": action, "finding_id": record["id"]}
+                      for action in ("reply_to_verified_fix", "resolve_verified_fix")]
+        preview = executor.prepare_batch(388, 6199, operations)
+        self.assertIn("fixed_verified", preview["payloads"][0]["body"])
+        self.assertIsNone(preview["payloads"][1]["body"])
+        self.assertEqual([check["status"] for check in preview["checks"]], ["ALLOWED", "CONDITIONAL"])
+        with self.assertRaises(PolicyDenied):
+            executor.execute_batch(preview)
+        self.assertEqual((gateway.replies, gateway.resolutions), (0, 0))
+
+        result = executor.execute_batch(preview, review_authorized=True)
+        self.assertEqual([item["status"] for item in result], ["REPLIED", "RESOLVED"])
+        self.assertTrue(gateway.discussions[0]["notes"][0]["resolved"])
+        self.assertEqual(self.f.states.load_latest(388, 6199).latest.value["verdict"]["engineering"],
+                         "Changes required")
+        repeated = executor.prepare_batch(388, 6199, operations)
+        self.assertEqual(executor.execute_batch(repeated, review_authorized=True)[-1]["status"], "ALREADY_RESOLVED")
+        self.assertEqual((gateway.replies, gateway.resolutions), (1, 1))
+
+    def test_automatic_resolution_requires_verified_fix(self):
+        record = self.proposal(intent="disagree", result="incorrect_finding")
+        executor, gateway = self.discussion_executor(record)
+        for action in ("reply_to_verified_fix", "resolve_verified_fix"):
+            with self.subTest(action=action), self.assertRaisesRegex(PolicyDenied, "verified fix"):
+                executor.prepare_batch(388, 6199, [{"action": action, "finding_id": record["id"]}])
+        self.assertEqual((gateway.replies, gateway.resolutions), (0, 0))
+
+    def test_automatic_closure_requires_canonical_reply_and_current_discussion(self):
+        record = self.proposal()
+        executor, gateway = self.discussion_executor(record)
+        reply = {"action": "reply_to_verified_fix", "finding_id": record["id"]}
+        resolve = {"action": "resolve_verified_fix", "finding_id": record["id"]}
+        with self.assertRaisesRegex(PolicyDenied, "payload"):
+            executor.prepare_batch(388, 6199, [{**reply, "body": "Unreviewed text"}])
+        with self.assertRaisesRegex(PolicyDenied, "technical response"):
+            executor.prepare_batch(388, 6199, [resolve])
+        preview = executor.prepare_batch(388, 6199, [reply, resolve])
+        gateway.discussions[0]["notes"][-1]["body"] = "The fix was rolled back"
+        with self.assertRaisesRegex(PolicyDenied, "discussion changed"):
+            executor.execute_batch(preview, review_authorized=True)
+        self.assertEqual((gateway.replies, gateway.resolutions), (0, 0))
+
+    def test_automatic_closure_waits_for_reply_readback(self):
+        record = self.proposal()
+        executor, gateway = self.discussion_executor(record)
+        operations = [{"action": action, "finding_id": record["id"]}
+                      for action in ("reply_to_verified_fix", "resolve_verified_fix")]
+        preview = executor.prepare_batch(388, 6199, operations)
+        with patch.object(gateway, "create_discussion_reply", return_value={"id": 88}):
+            with self.assertRaises(UnknownWriteOutcome):
+                executor.execute_batch(preview, review_authorized=True)
+        self.assertEqual(gateway.resolutions, 0)
+        self.assertFalse(gateway.discussions[0]["notes"][0]["resolved"])
+
+    def test_automatic_closure_requires_a_resolvable_discussion(self):
+        record = self.proposal()
+        executor, gateway = self.discussion_executor(record)
+        gateway.discussions[0]["notes"][0]["resolvable"] = False
+        operations = [{"action": action, "finding_id": record["id"]}
+                      for action in ("reply_to_verified_fix", "resolve_verified_fix")]
+        with self.assertRaisesRegex(PolicyDenied, "resolvable discussion"):
+            executor.prepare_batch(388, 6199, operations)
+        self.assertEqual((gateway.replies, gateway.resolutions), (0, 0))
+
+    def test_automatic_closure_rejects_a_superseded_fix_on_the_same_head(self):
+        record = self.proposal()
+        executor, gateway = self.discussion_executor(record)
+        remaining = self.proposal(result="defect_present")
+        state = copy.deepcopy(self.f.states.load_latest(388, 6199).latest.value)
+        state.update(iteration=3, snapshot_id="second-follow-up", review_id="second-follow-up",
+                     parent_snapshot_id=state["snapshot_id"])
+        state["resolution_records"].append(remaining)
+        state["findings"][0]["status"] = "open"
+        preview = executor.prepare_batch(388, 6199, [{"action": "save_review_state", "state": state}])
+        executor.execute_batch(preview, review_authorized=True)
+        with self.assertRaisesRegex(PolicyDenied, "verified fix"):
+            executor.prepare_batch(388, 6199, [{"action": "reply_to_verified_fix", "finding_id": record["id"]}])
+        self.assertEqual((gateway.replies, gateway.resolutions), (0, 0))
+
+    def test_automatic_closure_rejects_a_fix_carried_across_target_tip_drift(self):
+        prior_assessment = self.technical()
+        record = self.proposal(technical=prior_assessment)
+        executor, gateway = self.discussion_executor(record)
+        state = copy.deepcopy(self.f.states.load_latest(388, 6199).latest.value)
+        state.update(iteration=3, snapshot_id="target-tip-follow-up", review_id="target-tip-follow-up",
+                     parent_snapshot_id=state["snapshot_id"])
+        target_head = self.f.head
+        state["git_snapshot"]["target_branch_head_sha"] = target_head
+        gateway.source["current"]["target_head_sha"] = target_head
+        preview = executor.prepare_batch(388, 6199, [{"action": "save_review_state", "state": state}])
+        executor.execute_batch(preview, review_authorized=True)
+        with self.assertRaisesRegex(PolicyDenied, "target branch tip"):
+            executor.prepare_batch(388, 6199, [{"action": "reply_to_verified_fix", "finding_id": record["id"]}])
+        self.assertEqual((gateway.replies, gateway.resolutions), (0, 0))
+
+        plan = plan_review(self.recovery, self.context, self.f.root, self.f.policy, read=self.read)
+        with self.assertRaisesRegex(StateError, "technical assessment is stale"):
+            self.proposal(plan=plan, technical=prior_assessment)
+        technical = self.technical(checks=("rechecked fixed branch and callers against new target",))
+        refreshed = self.proposal(plan=plan, technical=technical)
+        self.assertNotEqual(refreshed["id"], record["id"])
+        state.update(iteration=4, snapshot_id="target-rechecked", review_id="target-rechecked",
+                     parent_snapshot_id=state["snapshot_id"])
+        state["resolution_records"].append(refreshed)
+        operations = [{"action": "save_review_state", "state": state}]
+        operations.extend({"action": action, "finding_id": refreshed["id"]}
+                          for action in ("reply_to_verified_fix", "resolve_verified_fix"))
+        preview = executor.prepare_batch(388, 6199, operations)
+        results = executor.execute_batch(preview, review_authorized=True)
+        self.assertEqual([item["status"] for item in results[1:]], ["REPLIED", "RESOLVED"])
+
+    def test_legacy_resolution_uses_the_target_tip_of_its_original_state(self):
+        record = self.proposal()
+        del record["git_snapshot"]["target_branch_head_sha"]
+        record["id"] = "pending"
+        record["id"] = "resolution-" + hashlib.sha256(canonical_bytes(record)).hexdigest()[:24]
+        executor, gateway = self.discussion_executor(record)
+        operations = [{"action": action, "finding_id": record["id"]}
+                      for action in ("reply_to_verified_fix", "resolve_verified_fix")]
+        preview = executor.prepare_batch(388, 6199, operations)
+        self.assertEqual(executor.execute_batch(preview, review_authorized=True)[-1]["status"], "RESOLVED")
+        self.assertTrue(gateway.discussions[0]["notes"][0]["resolved"])
+
+    def test_code_recheck_still_binds_all_existing_replies(self):
+        with self.assertRaisesRegex(StateError, "all discussion replies must be considered"):
+            self.proposal(interpretation=Interpretation((), "recheck", ()))
+
+    def test_review_request_replies_only_once_to_a_verified_remaining_defect(self):
+        self.context["discussions"][0]["notes"].pop()
+        detail = "Повторный запрос всё ещё передаёт пустой ответ вызывающему коду. Проверьте и результат повтора."
+        record = self.proposal(interpretation=Interpretation((), "recheck", ()),
+                               technical=self.technical("defect_present", remaining_details=(detail,)))
+        self.assertEqual(record["proposed_status"], "open")
+        executor, gateway = self.discussion_executor(record)
+        operation = {"action": "reply_to_remaining_defect", "finding_id": record["id"]}
+        preview = executor.prepare_batch(388, 6199, [operation])
+        with self.assertRaises(PolicyDenied):
+            executor.execute_batch(preview)
+        self.assertEqual(gateway.replies, 0)
+        self.assertEqual(executor.execute_batch(preview, review_authorized=True)[0]["status"], "REPLIED")
+        preview = executor.prepare_batch(388, 6199, [operation])
+        self.assertEqual(executor.execute_batch(preview, review_authorized=True)[0]["status"], "ALREADY_REPLIED")
+        with self.assertRaisesRegex(PolicyDenied, "validated closure evidence is required"):
+            executor.prepare_batch(388, 6199, [{**operation, "action": "resolve_discussion"}])
+        with self.assertRaisesRegex(PolicyDenied, "verified fix"):
+            executor.prepare_batch(388, 6199, [{**operation, "action": "resolve_verified_fix"}])
+        self.assertIn(detail, gateway.discussions[0]["notes"][-1]["body"])
+        self.assertEqual((gateway.replies, gateway.resolutions), (1, 0))
+        self.assertFalse(gateway.discussions[0]["notes"][0]["resolved"])
+
+    def test_review_request_cannot_reply_to_a_fixed_finding(self):
+        record = self.proposal()
+        executor, gateway = self.discussion_executor(record)
+        with self.assertRaises(PolicyDenied):
+            executor.prepare_batch(388, 6199, [
+                {"action": "reply_to_remaining_defect", "finding_id": record["id"]}])
+        self.assertEqual(gateway.replies, 0)
+
+    def test_automatic_reply_requires_new_details(self):
+        record = self.proposal(result="defect_present")
+        executor, gateway = self.discussion_executor(record)
+        with self.assertRaises(PolicyDenied):
+            executor.prepare_batch(388, 6199, [
+                {"action": "reply_to_remaining_defect", "finding_id": record["id"]}])
+        self.assertEqual(gateway.replies, 0)
+
+    def test_automatic_reply_blocks_custom_body_and_rechecks_discussion(self):
+        record = self.proposal(technical=self.technical(
+            "defect_present", remaining_details=("Retry still returns an empty result.",)))
+        executor, gateway = self.discussion_executor(record)
+        operation = {"action": "reply_to_remaining_defect", "finding_id": record["id"]}
+        with self.assertRaises(PolicyDenied):
+            executor.prepare_batch(388, 6199, [{**operation, "body": "Unreviewed text"}])
+        preview = executor.prepare_batch(388, 6199, [operation])
+        gateway.discussions[0]["notes"][0]["resolved"] = True
+        with self.assertRaises(PolicyDenied):
+            executor.execute_batch(preview, review_authorized=True)
+        with self.assertRaises(PolicyDenied):
+            executor.prepare_batch(388, 6199, [operation])
+        self.assertEqual((gateway.replies, gateway.resolutions), (0, 0))
+
+    def discussion_executor(self, record):
+        state = copy.deepcopy(self.recovery.latest.value)
+        state.update(iteration=2, snapshot_id="follow-up", review_id="follow-up",
+                     parent_snapshot_id=self.recovery.latest.snapshot_id, resolution_records=[record])
+        state["git_snapshot"].update(record["git_snapshot"], code_revision=self.f.head)
+        state["findings"][0]["status"] = record["proposed_status"]
+        state["findings"].append(finding(2))
+        gateway = Gateway(self.context)
+        gateway.discussions = copy.deepcopy(self.context["discussions"])
+        identity = IdentityPolicy(state_writer_ids={83}, discussion_writer_ids={83}, project_ids={388})
+        executor = HybridExecutor(None, None, gateway, self.f.states, Writer(self.f.states), identity,
+                                  mode="interactive")
+        preview = executor.prepare_batch(388, 6199, [{"action": "save_review_state", "state": state}])
+        executor.execute_batch(preview, review_authorized=True)
+        return executor, gateway
 
     def test_incorrect_finding_can_be_dismissed_only_with_evidence(self):
         record = self.proposal("disagree", "incorrect_finding")

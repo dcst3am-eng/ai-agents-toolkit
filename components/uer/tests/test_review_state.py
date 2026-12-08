@@ -84,8 +84,10 @@ class ReviewStateTests(unittest.TestCase):
     def test_snapshot_revisions_are_separate_and_bound_to_review_mode(self):
         state = self.repo.validate_snapshot(sample()).value
         self.assertNotEqual(state["git_snapshot"]["target_branch_head_sha"], state["git_snapshot"]["target_sha"])
-        bad = sample(); bad["git_snapshot"]["policy_revision"] = "f" * 40
-        with self.assertRaises(StateError): self.repo.validate_snapshot(bad)
+        bad = sample()
+        bad["git_snapshot"]["policy_revision"] = bad["git_snapshot"]["target_branch_head_sha"]
+        with self.assertRaisesRegex(StateError, 'START.*target_branch_head_sha'):
+            self.repo.validate_snapshot(bad)
 
     def test_serialization_round_trip_and_note_whitespace(self):
         state = self.repo.validate_snapshot(sample())

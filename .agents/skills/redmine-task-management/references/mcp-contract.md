@@ -19,6 +19,11 @@ exposes particular methods or field structures.
 | Member mapping | `list_project_members` | one exact user (not group), active membership; no guarantee of status-specific assignability |
 | Create/update | `create_redmine_issue`, `update_redmine_issue` | exact wrapper argument schema, field shape, error details, write permission |
 | Attachments | `get_redmine_attachment`, `create_upload_ticket` | file size/type, source restrictions, expiring ticket/upload ID, verified issue association |
+| Edit existing comment | `edit_own_issue_note` | visible journal ID, author ID equals current user, text digest and privacy |
+| Relations | `get_redmine_issue`, `create_issue_relation`, `remove_issue_relation` | issue pair, relation ID/type/direction, delay and readback |
+| Watchers | `get_redmine_issue`, `manage_issue_watcher` | exact user and membership in the visible watcher list |
+| Duplicate task | `copy_redmine_issue` | source and target project, copy flags, returned issue ID |
+| Categories | `list_project_issue_categories` | category ID from the selected project |
 | Hierarchy | `list_subtasks` | parent/child project integrity |
 | Time | `list_time_entry_activities`, `manage_time_entry`, `list_time_entries` | project activity ID, hours/date, record identity and ownership |
 
@@ -66,6 +71,34 @@ For issue data, Redmine's public REST documentation describes paginated issue
 queries, journals, `allowed_statuses` (Redmine 5+), `custom_fields` and status
 updates. These REST features **do not automatically prove** an MCP wrapper
 supports all of them. Consult https://www.redmine.org/projects/redmine/wiki/Rest_Issues .
+
+## Direct issue operations
+
+- **Edit a comment.** Read the issue with journals. Use the actual journal
+  ID (not the displayed comment number) and match the original author to the
+  MCP account. Send the complete nonblank replacement and echo the journal's
+  `notes_sha256` as `expected_sha256`. Read the same journal back with its
+  new digest and original privacy. A stale digest requires reading and
+  reevaluating the intended edit. The checksum is a preflight, and edits
+  between that check and Redmine's PUT are still possible.
+- **Link or unlink.** Read both issues and their relations. Resolve the
+  direction and type from the request. Unlink using the visible relation ID,
+  both issue IDs and the relation type. Check the returned relationship on
+  readback. A scheduling relation can change issue dates, so check the
+  successor dates after creating `precedes` or `follows`.
+- **Add or remove a watcher.** Resolve one user ID via the issue project
+  members or `get_current_user` for the authenticated account. Read the
+  watcher list with `include_watchers=true` before and after the operation.
+  If Redmine omits the list or access is denied, report verification as
+  unavailable.
+- **Copy an issue.** Resolve the target project's numeric ID for a
+  cross-project copy. The tool defaults to the source project. Set copy
+  flags only as explicitly requested. Read the returned issue ID and check
+  the target project, requested title, copied subtasks and attachments, and
+  link to the original. Redmine settings can override the requested options.
+  If the tool reports `COPY_MISMATCH`, report the saved issue ID and
+  differences. A timeout without a confirmed ID requires reconciling
+  recent tasks before another copy.
 
 ## Assignability limitation
 

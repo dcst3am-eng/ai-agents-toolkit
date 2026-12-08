@@ -8,8 +8,8 @@ import sys
 import tempfile
 import unittest
 
-from scripts.uer_review_session import load_stdio_server
-from scripts.uer_operator_publication import McpProcess
+from scripts.uer_review_session import MAX_MESSAGE_BYTES, load_operations, load_stdio_server
+from scripts.uer_operator_publication import McpCapabilityMismatch, McpProcess
 from uer_hybrid.operator_runner import INTERACTIVE_WRITE_TOOLS
 import test_hybrid_policy as hybrid
 
@@ -42,18 +42,50 @@ class InteractiveSessionTests(unittest.TestCase):
     def test_real_parent_session_preserves_exact_batch_confirmation(self):
         self.run_parent_session('user_confirmed')
 
-    def run_parent_session(self, authorization):
+    def test_file_batch_recovers_transient_identity_read_between_posts(self):
+        self.run_parent_session('review_authorized', use_file=True)
+
+    def test_profile_with_mr_management_tools_can_publish_review_findings(self):
+        self.run_parent_session('review_authorized', with_management_tools=True)
+
+    def test_large_review_context_can_publish_and_read_back_with_pagination(self):
+        self.run_parent_session('review_authorized', paged_context=True)
+
+    def test_paged_context_drift_after_preview_blocks_review_state_and_publication(self):
+        self.run_parent_session('review_authorized', paged_context=True, page_fault='drift')
+
+    def test_truncated_paged_context_blocks_review_state_and_publication(self):
+        self.run_parent_session('review_authorized', paged_context=True, page_fault='truncated')
+
+    def test_large_context_reports_missing_paged_read_capability(self):
+        self.run_parent_session('review_authorized', paged_context=True, page_fault='missing_tool')
+
+    def run_parent_session(self, authorization, *, use_file=False, with_management_tools=False,
+                           paged_context=False, page_fault=None):
         from uer_state.validation import validate_state
         h = hybrid.HybridTests(); h.setUp()
         state = copy.deepcopy(h.fixture.value)
         state.update(snapshot_id='session-review', review_id='session-review', iteration=2,
                      parent_snapshot_id=h.fixture.state.snapshot_id)
         h.fixture.state = validate_state(state)
-        plan = h.plan()
-        publication = {'action': 'publish', 'plan': plan, 'selected': [plan['items'][0]['fingerprint']]}
+        plan = (h.fixture.plan([h.fixture.proposal(), h.fixture.proposal('F-0002', line=3)])
+                if use_file else h.plan())
+        publication = {'action': 'publish', 'plan': plan, 'selected': [item['fingerprint'] for item in plan['items']]}
         operations = [{'action': 'save_review_state', 'state': state}, publication]
         with tempfile.TemporaryDirectory() as directory:
             config = self.config(Path(directory))
+            if use_file:
+                with config.open('a') as output:
+                    output.write('UER_TEST_FAIL_IDENTITY_ONCE = "1"\n')
+            if with_management_tools:
+                with config.open('a') as output:
+                    output.write('UER_TEST_MR_MANAGEMENT_TOOLS = "1"\n')
+            fault_path = Path(directory) / 'context-fault'
+            if paged_context:
+                with config.open('a') as output:
+                    paged_mode = 'missing-tool' if page_fault == 'missing_tool' else '1'
+                    output.write('UER_TEST_PAGED_CONTEXT = ' + json.dumps(paged_mode) + '\n')
+                    output.write('UER_TEST_INCONSISTENT_CONTEXT_PATH = ' + json.dumps(str(fault_path)) + '\n')
             proc = subprocess.Popen([sys.executable, '-u', str(SESSION), '--mcp-server', 'gitlab',
                 '--codex-config', str(config), '--project-id', '388', '--mr-iid', '6236',
                 '--state-dir', str(Path(directory) / 'state')],
@@ -64,23 +96,54 @@ class InteractiveSessionTests(unittest.TestCase):
                 self.assertTrue(line, 'parent helper ended before responding')
                 return json.loads(line)
             try:
-                history = request({'method': 'history'})['result']
+                response = request({'method': 'history'})
+                self.assertNotIn('error', response)
+                history = response['result']
                 self.assertEqual(history['status'], 'READY')
                 self.assertEqual(len(history['history']), 1)
-                preview = request({'method': 'prepare', 'operations': operations})['result']
-                denied = request({'method': 'execute', 'preview': preview})
+                if use_file:
+                    path = Path(directory) / 'operations.json'
+                    path.touch(mode=0o600)
+                    path.write_text(json.dumps(operations))
+                    preview = request({'method': 'prepare', 'operations_file': str(path)})['result']
+                    path.unlink()
+                    binding = {'batch_id': preview['batch_id']}
+                    wrong = request({'method': 'execute', 'batch_id': 'other', authorization: True})
+                    self.assertEqual(wrong['error']['code'], 'PolicyDenied')
+                else:
+                    prepared = request({'method': 'prepare', 'operations': operations})
+                    if page_fault == 'missing_tool':
+                        self.assertEqual(prepared, {'error': {'code': 'MCP_CAPABILITY_MISSING',
+                                                              'operation': 'get_review_context',
+                                                              'tool': 'get_mr_review_context_page'}})
+                        self.assertEqual(request({'method': 'history'})['result'], history)
+                        return
+                    self.assertNotIn('error', prepared)
+                    preview = prepared['result']
+                    binding = {'preview': preview}
+                denied = request({'method': 'execute', **binding})
                 self.assertEqual(denied['error']['code'], 'PolicyDenied')
-                first = request({'method': 'execute', 'preview': preview, authorization: True})
+                if page_fault:
+                    fault_path.write_text(page_fault)
+                    blocked = request({'method': 'execute', **binding, authorization: True})
+                    self.assertIn('error', blocked)
+                    self.assertEqual(request({'method': 'history'})['result'], history)
+                    fault_path.unlink()
+                    verified = request({'method': 'prepare', 'operations': operations})['result']
+                    self.assertEqual(verified['checks'][-1]['result'][0]['status'], 'ALLOWED')
+                    return
+                first = request({'method': 'execute', **binding, authorization: True})
                 self.assertNotIn('error', first)
                 self.assertTrue(Path(first['result'][0]['storage_path']).is_file())
                 self.assertNotIn('note_id', first['result'][0])
                 self.assertEqual(first['result'][0]['state']['value']['snapshot_id'], 'session-review')
-                self.assertEqual(first['result'][1][0]['status'], 'PUBLISHED')
+                count = len(plan['items'])
+                self.assertEqual([item['status'] for item in first['result'][1]], ['PUBLISHED'] * count)
                 prepared = request({'method': 'prepare', 'operations': [publication]})['result']
                 repeated = request({'method': 'execute', 'preview': prepared, authorization: True})
-                self.assertEqual(repeated['result'][0][0]['status'], 'ALREADY_PUBLISHED')
+                self.assertEqual([item['status'] for item in repeated['result'][0]], ['ALREADY_PUBLISHED'] * count)
                 saved_history = request({'method': 'history'})['result']
-                self.assertEqual(len(saved_history['history']), 4)
+                self.assertEqual(len(saved_history['history']), 2 + 2 * count)
                 request({'method': 'close'})
                 self.assertEqual(proc.wait(timeout=5), 0)
                 command = proc.args
@@ -105,8 +168,63 @@ class InteractiveSessionTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn('UER_TEST_SETTING', result.stdout+result.stderr)
 
+    def test_startup_reports_inventory_mismatch_without_raw_mcp_payload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.config(Path(directory))
+            with path.open('a') as output:
+                output.write('UER_TEST_UNKNOWN_TOOL = "1"\n')
+            result = subprocess.run([sys.executable, str(SESSION), '--mcp-server', 'gitlab',
+                '--codex-config', str(path), '--project-id', '388', '--mr-iid', '6236'],
+                input='', text=True, capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            error = json.loads(result.stdout)['error']
+            self.assertEqual(error['code'], 'SESSION_UNAVAILABLE')
+            self.assertEqual(error['reason'], 'MCP_CAPABILITY_MISMATCH')
+            self.assertEqual(error['unrecognized_tool_count'], 1)
+            self.assertNotIn('unrecognized_tool"', result.stdout)
+
+    def test_operations_file_is_bounded_and_private(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'operations.json'
+            path.touch(mode=0o600)
+            path.write_bytes(b'[]' + b' ' * (MAX_MESSAGE_BYTES - 2))
+            self.assertEqual(load_operations(str(path)), [])
+            with path.open('ab') as output:
+                output.write(b' ')
+            with self.assertRaisesRegex(ValueError, 'size limit'):
+                load_operations(str(path))
+            path.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, 'private regular file'):
+                load_operations(str(path))
+            link = Path(directory) / 'link.json'
+            link.symlink_to(path)
+            with self.assertRaises(OSError):
+                load_operations(str(link))
+
     def test_stdio_close_releases_pipe_handles(self):
         process = McpProcess([sys.executable, '-u', str(SERVER)], INTERACTIVE_WRITE_TOOLS)
         process.close()
         self.assertTrue(process.process.stdin.closed)
         self.assertTrue(process.process.stdout.closed)
+
+    def test_management_tools_are_unavailable_to_the_interactive_transport(self):
+        command = [sys.executable, '-u', str(SERVER)]
+        env = {**os.environ, 'UER_TEST_MR_MANAGEMENT_TOOLS': '1'}
+        management_tools = {'merge_mr', 'delete_mr', 'mark_mr_ready', 'update_mr_merge_settings'}
+        process = McpProcess(command, None, allowed_write=INTERACTIVE_WRITE_TOOLS,
+                             env=env, interactive=True)
+        try:
+            self.assertTrue(management_tools.isdisjoint(process.tool_names))
+            for name in management_tools:
+                with self.subTest(name=name), self.assertRaises(PermissionError):
+                    process.call(name, {})
+        finally:
+            process.close()
+
+    def test_management_tools_are_rejected_in_isolated_profile(self):
+        command = [sys.executable, '-u', str(SERVER)]
+        env = {**os.environ, 'UER_TEST_MR_MANAGEMENT_TOOLS': '1'}
+        with self.assertRaises(McpCapabilityMismatch) as raised:
+            McpProcess(command, INTERACTIVE_WRITE_TOOLS, env=env)
+        self.assertEqual(raised.exception.diagnostics['unexpected_write_tools'],
+                         ['delete_mr', 'mark_mr_ready', 'merge_mr', 'update_mr_merge_settings'])
