@@ -1,6 +1,6 @@
 ---
 name: engineering-workflow
-description: Coordinate native Codex specialists for implementing features, fixing bugs, modernizing tests or verifying and improving an implementation. Select only needed roles; route explicit MR reviews directly to existing UER.
+description: Coordinate native Codex specialists for implementing features, fixing bugs, modernizing tests or verifying and improving an implementation. Use local decision logs for Redmine implementation and testing handoffs. Select only needed roles and route explicit MR reviews directly to existing UER.
 ---
 
 # Engineering Workflow
@@ -98,6 +98,60 @@ For independent assessments freeze the relevant revision and policy, or a bounde
 dirty-worktree artifact with content hashes and explicit limitations. Record which
 snapshot each check covered. Any subsequent relevant edit invalidates dependent
 evidence until rechecked. Do not review a moving tree as if it were immutable.
+
+## Redmine task decision log
+
+Root owns the log, including when working alone. For implementation with a
+known Redmine issue, look for its log at intake. An explicit request to open
+the log by issue number is a local read, even from another chat or worktree.
+Resolve the issue number from the request or an already established task
+binding. Resolve identity conflicts before using a file or publishing a note.
+
+Use `<state-dir>/redmine/<instance>/<issue-id>.md`, where `<state-dir>` is the
+absolute `ENGINEERING_WORKFLOW_STATE_DIR`, otherwise
+`${XDG_STATE_HOME:-$HOME/.local/state}/ai-agents-toolkit`. Use the same private
+directory outside Git in every chat. `<instance>` is the stable
+`ENGINEERING_WORKFLOW_REDMINE_INSTANCE` alias for the selected Redmine instance
+(`default` for one fixed instance). Use an explicit distinct alias for each
+instance in a multi-instance setup. Use a positive decimal issue ID without
+leading zeros and an alias made of ASCII letters, digits, hyphens or underscores.
+If the shared directory is unavailable, report the limitation and keep a draft
+in the chat.
+
+Create the Markdown file on the first material entry. Identify the instance
+and issue in its header. Record gaps found at intake and decisions made or
+revised during implementation, review or testing. For each entry, capture
+what the task originally said or left open, the decision and its source,
+whether it is open, agreed, implemented or superseded, and any QA scenario
+with its expected result. Add a code revision or other evidence for implemented
+entries so a later chat can substantiate the QA note. Specialists
+send discoveries and decisions to root as they occur. Root updates the shared
+file and confirms scope changes with the user when required before implementing
+them. Read the current file before changes and preserve entries added by other
+chats. Coordinate concurrent writers for the same issue.
+
+For an implementation summary or QA handoff, compare the log with the accepted
+requirements and delivered snapshot. Draft the note with the actual changes,
+additional QA scenarios and any material open questions. Load
+`$redmine-task-management` for Redmine operations and follow its authorization,
+write and readback protocol. Use the note in an authorized comment or QA
+handoff that includes a note. Keep the status and assignee from the selected
+Redmine operation or route. If the optional log is unavailable, continue the
+authorized operation with confirmed context. When the request requires a note
+from that log, stop before any Redmine write and report the missing source.
+Preparing the note grants no write authority.
+
+Delete only this task's exact file after verifying the intended note in the
+issue's journal. For a QA handoff, also verify the requested status and other handoff
+fields. Before deleting, check that the file still matches the version used
+for the note and that any decisions still needed are covered by the note or
+already recorded on the issue. Serialize this final check and deletion with
+updates to the same issue log. Keep the file when exclusive access during
+cleanup cannot be established. Keep the file after a draft, a status-only
+handoff, an unconfirmed or partial write, or a concurrent edit. Reconcile
+uncertain writes via Redmine history before retrying, including in a later chat.
+If QA returns the task after cleanup, read the published note for context and
+create a new log at the same path when new decisions arise.
 
 ## Existing UER and authorization
 
