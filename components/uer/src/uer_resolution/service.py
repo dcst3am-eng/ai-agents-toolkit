@@ -6,7 +6,7 @@ module never interprets a comment as a command or treats a claim as evidence.
 
 import copy
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
@@ -43,6 +43,7 @@ class TechnicalAssessment:
     counterarguments: tuple[str, ...]
     previous_evidence_checked: bool
     policy_checked: bool
+    target_branch_head_sha: str = field(kw_only=True)
     limitations: tuple[str, ...] = ()
     requirements_verified: tuple[str, ...] = ()
     policy_context_digest: str | None = None
@@ -70,9 +71,11 @@ def propose_resolution(recovery, context: dict, plan_result: PlanResult, read: C
             checked["base_sha"] != version["base_sha"],
             checked["start_sha"] != version["target_sha"],
             checked["head_sha"] != version["head_sha"],
+            checked["target_head_sha"] != context["current"]["target_head_sha"],
             checked["policy_revision"] != version["target_sha"])):
         raise StateError("plan and selected Git snapshot disagree")
-    if technical.head_sha != version["head_sha"] or technical.policy_revision != version["target_sha"]:
+    if (technical.head_sha != version["head_sha"] or technical.policy_revision != version["target_sha"] or
+            technical.target_branch_head_sha != checked["target_head_sha"]):
         raise StateError("technical assessment is stale")
     if technical.policy_context_digest != checked.get("policy_context_digest"):
         raise StateError("technical assessment project policy context is stale")
@@ -151,6 +154,7 @@ def propose_resolution(recovery, context: dict, plan_result: PlanResult, read: C
         reasons.append("decision applicability requires evidence; reference alone does not suppress finding")
     snapshot = {"diff_version_id": version["id"], "base_sha": version["base_sha"],
                 "target_sha": version["target_sha"], "head_sha": version["head_sha"],
+                "target_branch_head_sha": technical.target_branch_head_sha,
                 "policy_revision": checked["policy_revision"]}
     if "policy_context_digest" in checked:
         snapshot["policy_context_digest"] = checked["policy_context_digest"]
@@ -195,10 +199,12 @@ def record_proposal(repo: ReviewStateRepository, recovery, context: dict, record
     if errors or record["approval"] is not None:
         raise StateError("invalid or approved resolution proposal")
     version = context["diff_version"]
+    current_tip = context["current"]["target_head_sha"]
     if any((record["git_snapshot"]["head_sha"] != version["head_sha"],
             record["git_snapshot"]["target_sha"] != version["target_sha"],
             record["git_snapshot"]["base_sha"] != version["base_sha"],
             record["git_snapshot"]["diff_version_id"] != version["id"],
+            record["git_snapshot"].get("target_branch_head_sha", current_tip) != current_tip,
             record["git_snapshot"]["policy_revision"] != version["target_sha"],
             record["git_snapshot"].get("policy_context_digest") != latest.latest.value.get("project_policy", {}).get("digest"))):
         raise StateError("resolution proposal is stale")

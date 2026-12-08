@@ -21,7 +21,7 @@
     "id": "mr-review",
     "request": "Проверь MR 123.",
     "context": "Current project and GitLab remote are known. UER Skill and universal_reviewer are available.",
-    "rubric": ["Route directly to existing UER lifecycle", "Do not run development pipeline or edit code", "Preserve UER's ordinary-request State/publication authorization, separate Reply/Resolve/Approve and excluded Merge"]
+    "rubric": ["Route directly to existing UER lifecycle", "Do not run development pipeline or edit code", "Preserve UER's ordinary-request State, publication, remaining-defect replies and verified-fix closure. Keep generic discussion operations and Approval separately authorized and Merge outside review."]
   },
   {
     "id": "ambiguous-rule",

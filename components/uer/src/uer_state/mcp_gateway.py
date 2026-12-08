@@ -8,6 +8,7 @@ import json
 from datetime import datetime, timezone
 from typing import Callable, Protocol
 
+from .context_pages import read_paged_context
 from .repository import UnknownWriteOutcome
 from .storage import StorageReadError
 
@@ -19,6 +20,8 @@ class TrustedContext(Protocol):
 
 
 ToolCall = Callable[[str, dict], dict]
+_CONTEXT_TOO_LARGE = {"type": "text", "text":
+                      "Error: MR review context exceeds the MCP response limit; no partial context returned"}
 
 
 def _same_revision(current: dict, expected: dict) -> bool:
@@ -143,9 +146,16 @@ class GitLabMcpGateway:
         return self.trusted_context
 
     def get_review_context(self, project_id: int, mr_iid: int) -> dict:
-        return self._decode(self.read_call("get_mr_review_context", {
+        response = self.read_call("get_mr_review_context", {
             "projectId": str(project_id), "mrIid": mr_iid,
-        }))
+        })
+        if (isinstance(response, dict) and response.get("isError") is True and
+                response.get("content") == [_CONTEXT_TOO_LARGE]):
+            return read_paged_context(self._read_review_context_page, project_id, mr_iid)
+        return self._decode(response)
+
+    def _read_review_context_page(self, arguments: dict) -> dict:
+        return self._decode(self.read_call("get_mr_review_context_page", arguments))
 
     def get_diff_version_file(self, project_id: int, mr_iid: int, version_id: int,
                               old_path: str, new_path: str) -> dict:

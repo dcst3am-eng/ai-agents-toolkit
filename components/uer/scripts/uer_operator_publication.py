@@ -32,6 +32,7 @@ WRITE_TOOLS = frozenset({"create_mr_inline_discussion", "create_mr_internal_note
 READ_TOOLS = frozenset({"get_gitlab_write_context", "get_mr_review_context",
                         "get_mr_diff_version_file", "get_mr_discussion",
                         "get_mr_notes_page", "get_mr_note"})
+MR_MANAGEMENT_TOOLS = frozenset({"delete_mr", "mark_mr_ready", "merge_mr", "update_mr_merge_settings"})
 
 
 def private_file(path: Path) -> bytes:
@@ -69,7 +70,8 @@ class McpCapabilityMismatch(ValueError):
 
 class McpProcess:
     def __init__(self, command: list[str], expected_write: str | frozenset[str] | None, *,
-                 allowed_write: frozenset[str] | None = None, env: dict[str, str] | None = None) -> None:
+                 allowed_write: frozenset[str] | None = None, env: dict[str, str] | None = None,
+                 interactive: bool = False) -> None:
         if not command or not all(isinstance(arg, str) and arg for arg in command):
             raise ValueError("MCP command must be a nonempty argv array")
         if any("GITLAB_TOKEN=" in arg or "MCP_AUTH_TOKEN=" in arg for arg in command):
@@ -89,16 +91,20 @@ class McpProcess:
             # Existing interactive profiles may still advertise this deprecated
             # tool. Never call it; local state does not require a writer profile.
             disabled = {"create_mr_internal_note"}
-            actual = names & (WRITE_TOOLS - disabled)
+            # The shared interactive MCP also serves separate MR management workflows.
+            if interactive:
+                disabled.update(MR_MANAGEMENT_TOOLS)
+            available = names - disabled
+            actual = available & WRITE_TOOLS
             permitted = expected if allowed_write is None else allowed_write
             if (not permitted <= WRITE_TOOLS or not expected <= permitted or
                     not READ_TOOLS <= names or not expected <= actual or not actual <= permitted or
                     (allowed_write is None and actual != expected) or
-                    not names <= ALLOWED_READ_TOOLS | permitted | disabled):
+                    not available <= ALLOWED_READ_TOOLS | permitted):
                 raise McpCapabilityMismatch(missing=set((READ_TOOLS | expected) - names),
-                                            unexpected_writes=set(actual - permitted),
-                                            unrecognized=names - ALLOWED_READ_TOOLS - WRITE_TOOLS)
-            self.tool_names = frozenset(names)
+                                            unexpected_writes=(actual - permitted) | (available & MR_MANAGEMENT_TOOLS),
+                                            unrecognized=available - ALLOWED_READ_TOOLS - WRITE_TOOLS - MR_MANAGEMENT_TOOLS)
+            self.tool_names = frozenset(available)
         except Exception:
             self.close()
             raise
@@ -135,6 +141,8 @@ class McpProcess:
     def call(self, name: str, arguments: dict) -> dict:
         if name == "create_mr_internal_note":
             raise PermissionError("MR state notes are disabled; state is stored locally")
+        if name not in self.tool_names:
+            raise PermissionError("MCP tool is unavailable to this UER profile")
         return self.request("tools/call", {"name": name, "arguments": arguments})
 
     def close(self) -> None:

@@ -109,10 +109,11 @@ scope and evidence; consume its native report without replacing it with this
 handoff. Uncommitted-code review retains UER's Experimental limitations.
 
 For an explicit MR-review request, follow UER's existing authorization semantics,
-including ordinary-request parent-owned local State and validated finding
-publication, and explicit read-only overrides. A general implementation request
-does not authorize MR publication. Replies, discussion resolution and approval
-remain separate controlled actions; merge remains outside UER. Do not turn a
+including ordinary-request parent-owned local State, validated finding publication,
+verified remaining-defect replies, closure of verified fixes and explicit read-only overrides.
+A general implementation request does not authorize MR publication. Generic
+replies, generic discussion resolution and approval require separate authorization.
+Merge remains outside UER. Do not turn a
 review verdict or successful test into authorization. Root, never a reviewer or
 specialist, handles authorized external effects using existing controlled tools.
 Preserve unknown-outcome reconciliation and existing denial behavior.

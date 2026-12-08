@@ -20,7 +20,7 @@ sys.path[:0] = [str(COMPONENT), str(COMPONENT / "src")]
 from scripts.uer_operator_publication import McpCapabilityMismatch  # noqa: E402
 from uer_hybrid.operator_runner import connected_interactive_executor  # noqa: E402
 from uer_hybrid.policy import PolicyDenied  # noqa: E402
-from uer_hybrid.service import BatchRevisionChanged  # noqa: E402
+from uer_hybrid.service import BatchRevisionChanged, McpCapabilityMissing  # noqa: E402
 from uer_state.local import LocalPersistResult  # noqa: E402
 from uer_state.validation import InvalidPolicyRevision  # noqa: E402
 
@@ -115,6 +115,8 @@ def serve(executor, project_id: int, mr_iid: int) -> None:
             else:
                 raise ValueError("unsupported session message")
             respond({"result": result})
+        except McpCapabilityMissing as exc:
+            respond({"error": {"code": "MCP_CAPABILITY_MISSING", "operation": exc.operation, "tool": exc.tool}})
         except (BatchRevisionChanged, InvalidPolicyRevision) as exc:
             respond({"error": {"code": type(exc).__name__, "message": str(exc)}})
         except (PolicyDenied, ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
