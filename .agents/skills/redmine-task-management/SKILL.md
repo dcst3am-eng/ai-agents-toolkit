@@ -87,8 +87,8 @@ template text, or unrelated code completion.
    precedence over generic phrases. Filter templates by project, live source
    status, assignee and other scope guards; among same-operation candidates,
    a one-project route beats a multi-project route. Equal matches: ask. If no
-   matching route exists in a valid configured directory, use the explicit direct operation or ask for its
-   missing target. See [workflow-engine.md](references/workflow-engine.md).
+   template applies, resolve the direct operation and the default assignee for
+   task creation using [workflow-engine.md](references/workflow-engine.md).
 4. **Preflight the selected authorized operation or sequence.** Resolve all user inputs,
    required fields, project members, tracker/status/version/custom-field IDs,
    and known transition conditions *before the first write*. If input or
