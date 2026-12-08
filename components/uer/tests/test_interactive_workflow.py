@@ -184,6 +184,77 @@ class ReviewRequestTests(unittest.TestCase):
         self.assertEqual(h.gateway.approvals, 0)
 
 
+class ExplicitP3PublicationTests(unittest.TestCase):
+    setUp = InteractiveTests.setUp
+    interactive = staticmethod(InteractiveTests.interactive)
+    publication = InteractiveTests.publication
+    prepare = InteractiveTests.prepare
+
+    def p3_publication(self, *, severity='P3', disposition='Recommended'):
+        fixture = self.h.fixture
+        fixture.value['findings'][0].update(severity=severity, disposition=disposition)
+        fixture.repo = ReviewStateRepository(MemoryNoteBackend())
+        fixture.state = fixture.repo.save_snapshot(fixture.value)
+        from test_publication import Writer
+        fixture.writer = Writer(fixture.repo)
+        self.e = self.interactive(self.h)
+        return {**self.publication(), 'action': 'publish_p3'}
+
+    def test_p3_requires_exact_authorization_and_publication_is_idempotent(self):
+        operation = self.p3_publication()
+        preview = self.prepare(operation)
+        self.assertEqual(preview['checks'][0]['result'][0]['status'], 'ALLOWED')
+        self.assertEqual([item['finding_id'] for item in preview['payloads'][0]['comments']], ['F-0001'])
+        with self.assertRaises(PolicyDenied):
+            self.e.execute_batch(preview, review_authorized=True)
+        with self.assertRaises(PolicyDenied):
+            self.e.execute_batch(preview, user_confirmed=1)
+        changed = copy.deepcopy(preview)
+        changed['operations'][0]['selected'] = []
+        with self.assertRaises(PolicyDenied):
+            self.e.execute_batch(changed, user_confirmed=True)
+        self.assertEqual(self.h.gateway.posts, 0)
+        result = self.e.execute_batch(preview, user_confirmed=True)
+        self.assertEqual(result[0][0]['status'], 'PUBLISHED')
+        repeated = self.e.execute_batch(self.prepare(operation), user_confirmed=True)
+        self.assertEqual(repeated[0][0]['status'], 'ALREADY_PUBLISHED')
+        self.assertEqual(self.h.gateway.posts, 1)
+
+    def test_ordinary_and_autonomous_publication_keep_p3_restriction(self):
+        operation = self.p3_publication()
+        with self.assertRaisesRegex(PolicyDenied, 'anti-noise'):
+            self.prepare({**operation, 'action': 'publish'})
+        self.h.policy['actions']['publish_recommendation'] = 'automatic'
+        autonomous = self.h.executor()
+        with self.assertRaisesRegex(PolicyDenied, 'anti-noise'):
+            autonomous.publish(operation['plan'], selected=tuple(operation['selected']))
+        with self.assertRaises(PolicyDenied):
+            autonomous.prepare_batch(388, 6236, [operation])
+        self.assertEqual(self.h.gateway.posts, 0)
+
+    def test_explicit_p3_operation_rejects_other_severities_and_opportunities(self):
+        for severity, disposition in (('P2', 'Recommended'), ('P3', 'Opportunity'), ('P3', 'Required Fix')):
+            with self.subTest(severity=severity, disposition=disposition):
+                operation = self.p3_publication(severity=severity, disposition=disposition)
+                with self.assertRaisesRegex(PolicyDenied, 'P3 recommendations'):
+                    self.prepare(operation)
+        self.assertEqual(self.h.gateway.posts, 0)
+
+    def test_explicit_p3_publishes_only_the_selected_fingerprint(self):
+        fixture = self.h.fixture
+        fixture.value['findings'][1].update(severity='P3', disposition='Recommended')
+        self.p3_publication()
+        plan = fixture.plan([fixture.proposal(), fixture.proposal('F-0002', line=3)])
+        selected = next(item['fingerprint'] for item in plan['items'] if item['finding_id'] == 'F-0002')
+        operation = {'action': 'publish_p3', 'plan': plan, 'selected': [selected]}
+        preview = self.prepare(operation)
+        self.assertEqual([item['finding_id'] for item in preview['payloads'][0]['comments']], ['F-0002'])
+        results = self.e.execute_batch(preview, user_confirmed=True)[0]
+        self.assertEqual([(item['finding_id'], item['status']) for item in results],
+                         [('F-0001', 'SKIPPED'), ('F-0002', 'PUBLISHED')])
+        self.assertEqual(self.h.gateway.posts, 1)
+
+
 class InteractiveLifecycleTests(unittest.TestCase):
     def test_fixed_verified_reply_and_resolve_one_confirmed_batch(self):
         h, _ = follow_up_fixture.FollowUpTests().fixture(); e = InteractiveTests.interactive(h)
