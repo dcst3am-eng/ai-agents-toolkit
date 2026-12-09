@@ -24,13 +24,14 @@ _CONTEXT_TOO_LARGE = {"type": "text", "text":
                       "Error: MR review context exceeds the MCP response limit; no partial context returned"}
 
 
-def _same_revision(current: dict, expected: dict) -> bool:
+def _same_revision(current: dict, expected: dict, *, allow_target_tip_drift: bool = False) -> bool:
     shas = ("base_sha", "start_sha", "head_sha", "target_branch_head_sha")
     if not isinstance(current, dict) or not isinstance(expected, dict):
         return False
     return (all(isinstance(expected.get(key), str) and len(expected[key]) == 40 and
                 all(char in "0123456789abcdef" for char in expected[key]) and
-                current.get(key) == expected[key] for key in shas) and
+                (current.get(key) == expected[key] or
+                 (allow_target_tip_drift and key == "target_branch_head_sha")) for key in shas) and
             type(expected.get("diff_version_id")) is int and expected["diff_version_id"] > 0 and
             current.get("diff_version_id") == expected["diff_version_id"])
 
@@ -192,24 +193,32 @@ class GitLabMcpGateway:
     def get_project_membership(self, project_id: int, user_id: int) -> dict:
         return self._context().get_project_membership(project_id, user_id)
 
-    def get_approval_context(self, project_id: int, mr_iid: int) -> dict:
+    def get_approval_context(self, project_id: int, mr_iid: int, *, expected_target_branch: str | None = None) -> dict:
         if (project_id, mr_iid) != (self._context().project_id, self._context().mr_iid):
             raise StorageReadError("foreign MR approval context")
-        return self._decode(self.read_call("get_mr_approval_context", {
-            "projectId": str(project_id), "mrIid": mr_iid,
-        }))
+        arguments = {"projectId": str(project_id), "mrIid": mr_iid}
+        if expected_target_branch is not None:
+            arguments["expectedTargetBranch"] = expected_target_branch
+        return self._decode(self.read_call("get_mr_approval_context", arguments))
 
-    def approve_mr(self, project_id: int, mr_iid: int, expected_revision: dict) -> dict:
-        if self.write_call is None or "mr_approver" not in self._context().allowed_operations or \
-                (project_id, mr_iid) != (self._context().project_id, self._context().mr_iid):
+    def approve_mr(self, project_id: int, mr_iid: int, expected_revision: dict,
+                   *, expected_target_branch: str | None = None) -> dict:
+        trusted = self._context()
+        if (self.write_call is None or not isinstance(trusted, McpTrustedContext) or
+                "mr_approver" not in trusted.allowed_operations or
+                (project_id, mr_iid) != (trusted.project_id, trusted.mr_iid)):
             raise UnknownWriteOutcome("MR approval capability is unavailable")
-        current = self.get_mr_snapshot(project_id, mr_iid)
-        if not _same_revision(current, expected_revision):
+        current = trusted.read()
+        if expected_target_branch is not None and current.get("target_branch") != expected_target_branch:
+            raise UnknownWriteOutcome("MR target branch changed or could not be verified before approval")
+        if not _same_revision(current["revision"], expected_revision,
+                              allow_target_tip_drift=expected_target_branch is not None):
             raise UnknownWriteOutcome("MR revision changed before approval")
-        return self._decode(self.write_call("approve_mr_revision_checked", {
-            "projectId": str(project_id), "mrIid": mr_iid,
-            "expectedRevision": expected_revision, "confirm": True,
-        }))
+        arguments = {"projectId": str(project_id), "mrIid": mr_iid,
+                     "expectedRevision": expected_revision, "confirm": True}
+        if expected_target_branch is not None:
+            arguments["expectedTargetBranch"] = expected_target_branch
+        return self._decode(self.write_call("approve_mr_revision_checked", arguments))
 
     def create_discussion_reply(self, project_id: int, mr_iid: int, discussion_id: str,
                                 body: str, expected_revision: dict, *, expected_discussion_sha256: str | None = None) -> dict:

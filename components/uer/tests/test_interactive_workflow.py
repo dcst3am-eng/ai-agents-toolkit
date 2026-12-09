@@ -337,6 +337,100 @@ class InteractiveLifecycleTests(unittest.TestCase):
         self.assertEqual(h.gateway.approvals, 0)
 
 
+    def branch_bound_approval(self):
+        h, e = self.approval()
+        state = copy.deepcopy(h.fixture.repo.load_latest(388, 6236).latest.value)
+        state.update(snapshot_id='branch-bound', review_id='review-branch-bound', iteration=3,
+                     parent_snapshot_id='clean')
+        state['git_snapshot']['target_branch'] = h.gateway.source['target_branch']
+        h.fixture.repo.save_snapshot(state)
+        return h, e, state
+
+    def test_approval_allows_target_tip_advance_before_and_after_preview(self):
+        h, e, state = self.branch_bound_approval()
+        expected_branch = state['git_snapshot']['target_branch']
+
+        def advance_tip(tip):
+            h.gateway.source['current']['target_head_sha'] = tip
+            h.gateway.quality['target_branch_head_sha'] = tip
+
+        approve = h.gateway.approve_mr
+
+        def post(project_id, mr_iid, revision, *, expected_target_branch):
+            self.assertEqual(expected_target_branch, expected_branch)
+            self.assertEqual(revision['head_sha'], state['git_snapshot']['head_sha'])
+            result = approve(project_id, mr_iid, revision)
+            advance_tip('8' * 40)
+            return result
+
+        h.gateway.approve_mr = post
+        h.gateway.get_approval_context = lambda *_args, **_kwargs: copy.deepcopy(h.gateway.quality)
+        advance_tip('6' * 40)
+        preview = e.prepare_batch(388, 6236, [{'action': 'approve_mr'}])
+        self.assertEqual(preview['revision']['target_branch_head_sha'], '6' * 40)
+        advance_tip('7' * 40)
+
+        result = e.execute_batch(preview, user_confirmed=True)[0]
+
+        self.assertEqual(result['status'], 'EXECUTED_VERIFIED')
+        self.assertEqual(h.gateway.approvals, 1)
+        self.assertEqual(h.fixture.repo.load_latest(388, 6236).latest.value, state)
+
+    def test_approval_rejects_retarget_even_with_the_same_diff(self):
+        for before_preview in (True, False):
+            with self.subTest(before_preview=before_preview):
+                h, e, _ = self.branch_bound_approval()
+                operation = [{'action': 'approve_mr'}]
+                h.gateway.get_approval_context = lambda *_args, **_kwargs: copy.deepcopy(h.gateway.quality)
+                if not before_preview:
+                    preview = e.prepare_batch(388, 6236, operation)
+                h.gateway.source['target_branch'] = 'another-target'
+                h.gateway.quality['target_branch'] = 'another-target'
+                with self.assertRaises(PolicyDenied):
+                    if before_preview:
+                        e.prepare_batch(388, 6236, operation)
+                    else:
+                        e.execute_batch(preview, user_confirmed=True)
+                self.assertEqual(h.gateway.approvals, 0)
+
+
+    def test_branch_bound_approval_still_rejects_new_diff_coordinates(self):
+        for location, key, value in (
+            ('current', 'mr_head_sha', '9' * 40),
+            ('diff_version', 'base_sha', '9' * 40),
+            ('diff_version', 'target_sha', '9' * 40),
+            ('diff_version', 'id', 99),
+        ):
+            with self.subTest(key=key):
+                h, e, _ = self.branch_bound_approval()
+                h.gateway.get_approval_context = lambda *_args, **_kwargs: copy.deepcopy(h.gateway.quality)
+                preview = e.prepare_batch(388, 6236, [{'action': 'approve_mr'}])
+                h.gateway.source['current']['target_head_sha'] = '8' * 40
+                h.gateway.quality['target_branch_head_sha'] = '8' * 40
+                h.gateway.source[location][key] = value
+                with self.assertRaises(PolicyDenied):
+                    e.execute_batch(preview, user_confirmed=True)
+                self.assertEqual(h.gateway.approvals, 0)
+
+    def test_legacy_state_still_rejects_target_tip_drift(self):
+        h, e = self.approval()
+        h.gateway.source['current']['target_head_sha'] = '6' * 40
+        h.gateway.quality['target_branch_head_sha'] = '6' * 40
+        with self.assertRaises(PolicyDenied):
+            e.prepare_batch(388, 6236, [{'action': 'approve_mr'}])
+        self.assertEqual(h.gateway.approvals, 0)
+
+    def test_cannot_save_a_target_branch_different_from_the_mr(self):
+        h, e = self.approval()
+        state = copy.deepcopy(h.fixture.repo.load_latest(388, 6236).latest.value)
+        state.update(snapshot_id='foreign-target', review_id='foreign-target', iteration=3,
+                     parent_snapshot_id='clean')
+        state['git_snapshot']['target_branch'] = 'another-target'
+        with self.assertRaises(PolicyDenied):
+            e.prepare_batch(388, 6236, [{'action': 'save_review_state', 'state': state}])
+        self.assertEqual(h.fixture.repo.load_latest(388, 6236).latest.snapshot_id, 'clean')
+
+
 class InteractiveFactoryTests(unittest.TestCase):
     def test_default_factory_uses_single_mcp_and_actual_actor_without_hmac(self):
         from datetime import datetime, timezone
@@ -362,6 +456,53 @@ class InteractiveFactoryTests(unittest.TestCase):
         self.assertEqual(executor.identity_policy.state_writer_ids, {83})
         self.assertTrue(calls)
         with self.assertRaises(PolicyDenied): build_executor(project_id=388, mr_iid=6236, mcp_call=mcp, mode='unknown')
+
+
+    def test_gateway_binds_the_branch_when_accepting_a_new_target_tip(self):
+        import json
+        from datetime import datetime, timezone
+        from uer_state.mcp_gateway import GitLabMcpGateway, McpTrustedContext
+        from uer_state.repository import UnknownWriteOutcome
+
+        h = hybrid.HybridTests(); h.setUp()
+        expected = h.gateway.get_mr_snapshot(388, 6236)
+        expected = {key: value for key, value in expected.items() if key not in ('project_id', 'mr_iid')}
+        context = {'source': 'gitlab-api', 'project_id': 388, 'mr_iid': 6236,
+                   'target_branch': 'master', 'user': {'id': 83}, 'membership': {},
+                   'revision': {**expected, 'target_branch_head_sha': '9' * 40}}
+        writes = []
+        reads = []
+
+        def response(value):
+            return {'content': [{'type': 'text', 'text': json.dumps(value)}]}
+
+        def read(name, args):
+            if name == 'get_gitlab_write_context':
+                return response({**context, 'checked_at': datetime.now(timezone.utc).isoformat()})
+            if name == 'get_mr_approval_context':
+                reads.append(args)
+                return response({'target_branch': 'master'})
+            self.fail(f'unexpected read: {name}')
+
+        def write(name, args):
+            writes.append((name, args))
+            return response({'approved_by_user_id': 83, 'head_sha': expected['head_sha']})
+
+        trust = McpTrustedContext(read, 388, 6236, allowed_operations=frozenset({'mr_approver'}))
+        gateway = GitLabMcpGateway(read, write_call=write, trusted_context=trust)
+        gateway.get_approval_context(388, 6236, expected_target_branch='master')
+        with self.assertRaises(UnknownWriteOutcome):
+            gateway.approve_mr(388, 6236, expected)
+        gateway.approve_mr(388, 6236, expected, expected_target_branch='master')
+        context['target_branch'] = 'another-target'
+        with self.assertRaises(UnknownWriteOutcome):
+            gateway.approve_mr(388, 6236, expected, expected_target_branch='master')
+
+        identity = {'projectId': '388', 'mrIid': 6236, 'expectedTargetBranch': 'master'}
+        self.assertEqual(reads, [identity])
+        self.assertEqual(writes, [('approve_mr_revision_checked', {
+            **identity, 'expectedRevision': expected, 'confirm': True,
+        })])
 
 
 class ConnectedInteractiveTests(unittest.TestCase):

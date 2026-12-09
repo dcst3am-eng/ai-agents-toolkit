@@ -36,6 +36,63 @@ class InteractiveSessionTests(unittest.TestCase):
                 path.write_text(config)
                 with self.assertRaises(ValueError): load_stdio_server(path, 'gitlab')
 
+    def test_paritet_handoff_requires_success_on_exact_merge_revision(self):
+        cases = {
+            'ready': ('READY', 72, 81),
+            'not-created': ('PENDING', None, None),
+            'running': ('PENDING', 72, None),
+            'failed': ('BLOCKED', 72, None),
+            'foreign-pipeline': ('BLOCKED', None, None),
+            'missing-job': ('BLOCKED', 72, None),
+            'foreign-job': ('BLOCKED', 72, None),
+            'failed-retry': ('BLOCKED', 72, 82),
+            'skipped-job': ('BLOCKED', 72, 81),
+            'different-merge': ('BLOCKED', None, None),
+            'different-target': ('BLOCKED', None, None),
+            'unmerged': ('BLOCKED', None, None),
+        }
+        for scenario, expected in cases.items():
+            with self.subTest(scenario=scenario):
+                result = self.paritet_handoff(scenario)['result']
+                self.assertEqual((result['status'], result.get('pipeline_id'), result.get('job_id')), expected)
+                self.assertEqual(result['merge_sha'], 'c' * 40)
+                self.assertEqual(result['target_branch'], 'master')
+
+    def test_paritet_handoff_reports_missing_pipeline_search_capability(self):
+        error = self.paritet_handoff('missing-capability')['error']
+        self.assertEqual(error, {
+            'code': 'MCP_CAPABILITY_MISSING',
+            'operation': 'check_paritet_deployment',
+            'tool': 'list_project_pipelines',
+        })
+
+    def test_paritet_handoff_rechecks_pipeline_after_successful_deploy(self):
+        cases = {
+            'pipeline-retried-after-deploy': ('PENDING', 72, 'PIPELINE_IN_PROGRESS'),
+            'pipeline-failed-after-deploy': ('BLOCKED', 72, 'PIPELINE_NOT_SUCCESSFUL'),
+            'pipeline-superseded-after-deploy': ('PENDING', 73, 'PIPELINE_CHANGED'),
+            'new-pipeline-failed-after-deploy': ('BLOCKED', 73, 'PIPELINE_NOT_SUCCESSFUL'),
+        }
+        for scenario, expected in cases.items():
+            with self.subTest(scenario=scenario):
+                result = self.paritet_handoff(scenario)['result']
+                self.assertEqual((result['status'], result['pipeline_id'], result['reason']), expected)
+                self.assertNotIn('job_id', result)
+
+    def paritet_handoff(self, scenario):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = self.config(root)
+            with path.open('a') as output:
+                output.write(f'UER_TEST_PARITET_DEPLOYMENT = "{scenario}"\n')
+            request = {'method': 'check_paritet_deployment', 'expected_merge_sha': 'c' * 40}
+            result = subprocess.run([sys.executable, str(SESSION), '--mcp-server', 'gitlab',
+                '--codex-config', str(path), '--project-id', '388', '--mr-iid', '6236',
+                '--state-dir', str(root / 'state')],
+                input=json.dumps(request) + '\n', text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
     def test_real_parent_session_runs_request_authorized_review_and_reconciles_repeated_publication(self):
         self.run_parent_session('review_authorized')
 

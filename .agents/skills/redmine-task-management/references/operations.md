@@ -45,6 +45,36 @@ unchanged. A handoff template or explicit reassignment supplies the assignee;
 combine status and assignee in one `update_redmine_issue` where the actual MCP
 schema permits. Verify both fields after the update.
 
+### Paritet testing handoff after merge
+
+Apply this gate to an authorized post-merge testing handoff for a verified
+Paritet task in the shared `boxib` repository whose deployment is on `master`.
+Verify the issue-to-MR binding and product against trusted task and project
+context; the shared GitLab project ID alone cannot distinguish Paritet from
+Agro. A command to merge and hand off includes these reads, not permission to
+retry pipelines or deploy separately.
+
+After GitLab confirms `merged`, take the full `merge_commit_sha` from fresh
+MR details. In the existing MR-bound UER session call
+`{"method":"check_paritet_deployment","expected_merge_sha":"FULL_MERGE_SHA"}`.
+Use only a `READY` result for that SHA and `master`. This proves that the latest
+matching push pipeline and current `deploy_paritet` job both succeeded. The
+source-branch pipeline and a newer pipeline for another master commit are
+not evidence for this handoff. If integration identity is missing, stop.
+
+Poll `PENDING` in the current workflow, typically every 30 seconds for up
+to 20 minutes unless the user or project sets a different wait. If the run
+is blocked, MCP capability/evidence is unavailable or the wait expires,
+stop the handoff and report the merge SHA and any known pipeline/job IDs.
+
+On `READY`, re-read the issue and revalidate the authorized source status,
+assignee and destination. Stop on material drift. If already at the requested
+status and assignee, verify it without writing. Immediately before the
+single update, repeat `check_paritet_deployment` for the same SHA. On
+`PENDING`, return to the same polling deadline and repeat Redmine preflight
+before any later write. Perform the update only on fresh `READY` and read it
+back as usual.
+
 ## Comments / return with questions
 
 An explicit `add_comment` posts notes via the issue update tool; verify the

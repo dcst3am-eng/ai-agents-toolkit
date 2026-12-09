@@ -34,6 +34,7 @@
         "base_sha": {"$ref": "#/$defs/sha"}, "target_sha": {"$ref": "#/$defs/sha"},
         "head_sha": {"$ref": "#/$defs/sha"}, "diff_version_id": {"type": "integer", "minimum": 1},
         "target_branch_head_sha": {"$ref": "#/$defs/sha"},
+        "target_branch": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^[^\\s]+$"},
         "policy_revision": {"$ref": "#/$defs/sha"}, "code_revision": {"$ref": "#/$defs/sha"}
       }
     },

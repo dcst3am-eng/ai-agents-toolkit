@@ -38,13 +38,13 @@ Project Adapter опционален. Обычное ревью ищет его,
 
 Revision, target, actor, State, payload or prerequisite drift invalidates the old preview and requires fresh evidence and a newly prepared batch. The same MR review request may cover its revalidated State/publication batch, but never a different MR or an additional action. A preview is not permission; neither authorization flag is a reusable grant.
 
-Для Review State заполните `target_sha` и `policy_revision` значением START выбранной версии diff (`diff_version.target_sha`). В `target_branch_head_sha` запишите `current.target_head_sha`. Если сместилась только вершина target-ветки, проверьте дельту между старой и новой вершинами и затронутые контракты. Затем сформируйте новый State, Publication Plan и preview. START и остальные координаты по-прежнему берутся из выбранной версии diff. `BatchRevisionChanged` называет изменившиеся поля, если они определены.
+Для нового Review State заполните `target_sha` и `policy_revision` значением START выбранного diff (`diff_version.target_sha`), `target_branch` именем цели из проверенного контекста и `target_branch_head_sha` значением `current.target_head_sha`. Для интерактивного approve с записанным именем цели смещение только вершины этой ветки не требует нового ревью. Сравнение HEAD, BASE, START, версии diff и имени целевой ветки остаётся обязательным. Для старых снимков без имени ветки, автономного approve и операций публикации действует проверка точного target HEAD.
 
 ## Сохраняемые технические гарантии
 
 - Review State v1, существующие schema/IDs, append-only canonical JSON snapshots с SHA-256 и recovery в приватной локальной SQLite БД.
 - В MR нет новых State notes, hidden payloads, служебных сообщений или уведомлений о сохранении. Только проверенные findings и содержательные технические ответы. Legacy history импортируется read-only с проверкой авторов; notes не изменяются и не удаляются автоматически. Локальная ошибка блокирует зависимые действия без fallback в MR.
-- Полный revision binding: base/start/head/current target HEAD/diff version; immutable target policy и Code Snapshot.
+- Привязка к BASE, START, HEAD, версии diff, политике и снимку кода. Точный target HEAD обязателен для операций с diff и для одобрения без зафиксированного имени ветки.
 - Existing Finding ID, publication fingerprints, publication attempts и mapping finding → discussion/note.
 - Проверка exact body/actor/position, отсутствие повторной публикации, read-after-write и reconciliation при неизвестном результате.
 - Incremental Review, Evidence Validation, coverage и подтверждённые обязательные Quality Gates.
@@ -99,6 +99,7 @@ Parent получает эти значения самостоятельно. П
 - For an ordinary review request after inspecting the preview: `{"method":"execute","preview":PREVIEW,"review_authorized":true}`. This assertion permits `save_review_state`, `publish`, `reply_to_remaining_defect`, `reply_to_verified_fix` and `resolve_verified_fix`.
 - Execute explicitly requested `publish_p3`, separately authorized generic discussion operations or Approval using `{"method":"execute","preview":PREVIEW,"user_confirmed":true}` for the exact inspected batch.
 - После проверки preview можно передать `{"method":"execute","batch_id":"ID_FROM_PREVIEW","review_authorized":true}`. Для отдельно подтверждённого пакета используйте `user_confirmed`. ID относится к последнему подготовленному пакету этой сессии и используется один раз при выполнении.
+- `{"method":"check_paritet_deployment","expected_merge_sha":"FULL_MERGE_SHA"}` проверяет pipeline точного merge-коммита на `master` и задание `deploy_paritet`. Для передачи на тест подходит только результат `READY`. При `PENDING` parent продолжает проверку в текущем чате с ограниченным временем ожидания.
 - `{"method":"close"}` завершает session. Закрытие теряет локальное подтверждение, но сохраняет durable local State history.
 
 Операции пакета: `save_review_state` с `state`; `publish` с `plan` и выбранными fingerprints в `selected`; `reply_to_remaining_defect` с ID записи `defect_present` в `finding_id` и новыми `remaining_details`; `reply_to_verified_fix` и `resolve_verified_fix` с ID одной текущей записи `fixed_verified` в `finding_id`; `approve_mr` отдельным singleton-пакетом. Текст ответа для `defect_present` и `fixed_verified` executor формирует из записи. В отдельно подтверждённых `reply_to_discussion` и `resolve_discussion` `finding_id` указывает на запись из `resolution_records`. Прежний интерфейс этих двух операций принимает ID замечания и подготовленный `body`. Preview отмечает шаги, зависящие от проверенной записи предыдущего шага. Перед каждой записью executor повторяет технические проверки.

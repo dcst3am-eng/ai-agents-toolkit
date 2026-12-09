@@ -43,11 +43,11 @@ class _BoundPlanVerifier:
         return (digest, selected, reference) == (self.digest, self.selected, self.reference)
 
 
-def _revision_matches(snapshot: dict, git: dict) -> bool:
+def _revision_matches(snapshot: dict, git: dict, *, allow_target_tip_drift: bool = False) -> bool:
     return (snapshot.get("base_sha") == git["base_sha"] and
             snapshot.get("start_sha") == git["target_sha"] and
             snapshot.get("head_sha") == git["head_sha"] and
-            snapshot.get("target_branch_head_sha") == git["target_branch_head_sha"] and
+            (allow_target_tip_drift or snapshot.get("target_branch_head_sha") == git["target_branch_head_sha"]) and
             snapshot.get("diff_version_id") == git["diff_version_id"])
 
 
@@ -144,6 +144,8 @@ class HybridExecutor:
         state = validate_state(value)
         self._check_project_policy(state.value)
         context = self._context(*state.mr)
+        if state.value["git_snapshot"].get("target_branch", context["target_branch"]) != context["target_branch"]:
+            raise BatchRevisionChanged("Review State target branch differs from the MR target branch")
         self._require("save_review_state", *state.mr, context["target_branch"])
         revision = self.gateway.get_mr_snapshot(*state.mr)
         git = state.value["git_snapshot"]
@@ -239,7 +241,8 @@ class HybridExecutor:
                                  before_write=(lambda: self._require("save_review_state", plan["project_id"], plan["mr_iid"], context["target_branch"])) if self.mode == "interactive" else None,
                                  after_state_write=self._accept_publication_state if self.mode == "interactive" else None)
 
-    def _resolution(self, record_id: str, project_id: int, mr_iid: int, *, fixed_only: bool = False):
+    def _resolution(self, record_id: str, project_id: int, mr_iid: int, *, fixed_only: bool = False,
+                    allow_target_tip_drift: bool = False):
         history = self.repository.list_history(project_id, mr_iid)
         if history.status != "READY" or history.latest is None:
             raise PolicyDenied("trusted Review State is required")
@@ -281,7 +284,8 @@ class HybridExecutor:
                 not record["technical"]["checks"] or not record["evidence_refs"]):
             raise PolicyDenied("technical resolution lacks current verified evidence or requires human risk decision")
         context = self._context(project_id, mr_iid)
-        if not _revision_matches(self.gateway.get_mr_snapshot(project_id, mr_iid), git):
+        if not _revision_matches(self.gateway.get_mr_snapshot(project_id, mr_iid), git,
+                                 allow_target_tip_drift=allow_target_tip_drift):
             raise PolicyDenied("resolution is stale")
         discussion = self.gateway.get_discussion(project_id, mr_iid, record["discussion_id"])
         notes = discussion.get("notes", [])
@@ -511,9 +515,15 @@ class HybridExecutor:
         if (latest.status != "READY" or latest.latest is None or latest.duplicate_note_ids or
                 latest.latest.snapshot_id != state["snapshot_id"]):
             raise PolicyDenied("Review State changed before write")
-        if not _revision_matches(self.gateway.get_mr_snapshot(project_id, mr_iid), state["git_snapshot"]):
+        allow_target_tip_drift = action == "approve_mr" and self._reviewed_approval_target(state) == target
+        if not _revision_matches(self.gateway.get_mr_snapshot(project_id, mr_iid), state["git_snapshot"],
+                                 allow_target_tip_drift=allow_target_tip_drift):
             raise PolicyDenied("MR revision changed before write")
         self._check_project_policy(state)
+
+    def _reviewed_approval_target(self, state: dict) -> str | None:
+        # Legacy snapshots and signed autonomous operations retain the exact-tip gate.
+        return state.get("git_snapshot", {}).get("target_branch") if self.mode == "interactive" else None
 
     def _approval_quality(self, quality: dict, state: dict, target: str, actor: int) -> None:
         if (not isinstance(quality, dict) or not isinstance(quality.get("approved_by"), list) or
@@ -524,7 +534,8 @@ class HybridExecutor:
         if (not isinstance(quality, dict) or quality.get("source") != "gitlab-api" or
                 quality.get("project_id") != state["project_id"] or quality.get("mr_iid") != state["mr_iid"] or
                 quality.get("head_sha") != git["head_sha"] or
-                quality.get("target_branch_head_sha") != git["target_branch_head_sha"] or
+                (self._reviewed_approval_target(state) is None and
+                 quality.get("target_branch_head_sha") != git["target_branch_head_sha"]) or
                 quality.get("diff_version_id") != git["diff_version_id"] or
                 quality.get("target_branch") != target or quality.get("actor_id") != actor or
                 quality.get("state") != "opened" or quality.get("approval_ready") is not True or
@@ -556,7 +567,8 @@ class HybridExecutor:
                        if record["finding_id"] == finding["id"] and record["discussion_id"] == finding["discussion_id"]]
             if records:
                 # Reuse the existing exact reply ID/timestamp/body-hash bindings and evidence checks.
-                self._resolution(records[-1]["id"], state["project_id"], state["mr_iid"])
+                self._resolution(records[-1]["id"], state["project_id"], state["mr_iid"],
+                                 allow_target_tip_drift=self._reviewed_approval_target(state) is not None)
                 continue
             completed = datetime.fromisoformat(state["reviewer"]["completed_at"].replace("Z", "+00:00"))
             marker = f"<!-- UER-RES/v1:{state['snapshot_id']}:{finding['id']} -->"
@@ -585,7 +597,12 @@ class HybridExecutor:
         state = recovery.latest.value
         self._check_selected_state(state)
         git = state["git_snapshot"]
-        if (not _revision_matches(self.gateway.get_mr_snapshot(project_id, mr_iid), git) or
+        reviewed_target = self._reviewed_approval_target(state)
+        if reviewed_target is not None and reviewed_target != context["target_branch"]:
+            raise BatchRevisionChanged("MR targets a different branch than the review")
+        approval_arguments = {"expected_target_branch": reviewed_target} if reviewed_target is not None else {}
+        if (not _revision_matches(self.gateway.get_mr_snapshot(project_id, mr_iid), git,
+                                  allow_target_tip_drift=reviewed_target is not None) or
                 state["reviewer"]["review_mode"] != "git_snapshot" or
                 not self._project_policy_ready(state) or
                 state["verdict"]["engineering"] != "Pass" or
@@ -597,11 +614,11 @@ class HybridExecutor:
                     item["severity"] in {"P0", "P1"}) for item in state["findings"])):
             raise PolicyDenied("engineering review or coverage blocks approval")
         self._approval_discussions(state, context)
-        quality = self.gateway.get_approval_context(project_id, mr_iid)
+        quality = self.gateway.get_approval_context(project_id, mr_iid, **approval_arguments)
         self._approval_quality(quality, state, context["target_branch"], actor)
         self._before_write("approve_mr", project_id, mr_iid, context["target_branch"], reference, state)
         # Fresh API constraints immediately before POST; no cached approval decision is reused.
-        quality = self.gateway.get_approval_context(project_id, mr_iid)
+        quality = self.gateway.get_approval_context(project_id, mr_iid, **approval_arguments)
         self._approval_quality(quality, state, context["target_branch"], actor)
         self._approval_discussions(state, self._context(project_id, mr_iid))
         self._before_write("approve_mr", project_id, mr_iid, context["target_branch"], reference, state)
@@ -615,13 +632,15 @@ class HybridExecutor:
         # Expiration/revocation is checked again after the last network round trip.
         self._before_write("approve_mr", project_id, mr_iid, context["target_branch"], reference, state)
         try:
-            self.gateway.approve_mr(project_id, mr_iid, _expected_revision(git))
+            self.gateway.approve_mr(project_id, mr_iid, _expected_revision(git), **approval_arguments)
         except (UnknownWriteOutcome, OSError, RuntimeError):
             # A server may have committed a POST even when the response was lost.
             pass
         try:
-            fresh = self.gateway.get_approval_context(project_id, mr_iid)
-            if (not _revision_matches(self.gateway.get_mr_snapshot(project_id, mr_iid), git) or
+            fresh = self.gateway.get_approval_context(project_id, mr_iid, **approval_arguments)
+            if (not _revision_matches(self.gateway.get_mr_snapshot(project_id, mr_iid), git,
+                                      allow_target_tip_drift=reviewed_target is not None) or
+                    fresh.get("target_branch") != context["target_branch"] or
                     fresh.get("head_sha") != git["head_sha"] or fresh.get("actor_id") != actor or
                     fresh.get("approval_ready") is not True or actor not in fresh.get("approved_by", [])):
                 raise UnknownWriteOutcome("approval read-after-write is inconclusive; reconcile before retry")
@@ -682,10 +701,15 @@ class HybridExecutor:
         if context["target_branch"] != batch["target_branch"]:
             raise BatchRevisionChanged("target_branch changed since preview")
         revision, actor = self._batch_revision_and_actor(project_id, mr_iid)
-        if canonical_bytes(revision) != canonical_bytes(batch["revision"]):
+        confirmed_revision = batch["revision"]
+        if "approval_target_branch" in batch:
+            revision = {key: value for key, value in revision.items() if key != "target_branch_head_sha"}
+            confirmed_revision = {key: value for key, value in confirmed_revision.items()
+                                  if key != "target_branch_head_sha"}
+        if canonical_bytes(revision) != canonical_bytes(confirmed_revision):
             fields = ("base_sha", "start_sha", "head_sha", "target_branch_head_sha", "diff_version_id")
             changed = [key for key in fields
-                       if canonical_bytes(revision.get(key)) != canonical_bytes(batch["revision"].get(key))]
+                       if canonical_bytes(revision.get(key)) != canonical_bytes(confirmed_revision.get(key))]
             raise BatchRevisionChanged("MR revision changed since preview" + (": " + ", ".join(changed) if changed else ""))
         if actor != batch["actor"] or self._batch_state(project_id, mr_iid) != self._expected_batch_state:
             raise PolicyDenied("interactive batch actor or Review State changed")
@@ -802,6 +826,12 @@ class HybridExecutor:
                    "revision": copy.deepcopy(revision), "actor": copy.deepcopy(actor),
                    "selected_review_state": self._batch_state(project_id, mr_iid),
                    "operations": operations, "checks": [], "payloads": [], "discussions": {}}
+        if operations[0]["action"] == "approve_mr":
+            reviewed_target = self._reviewed_approval_target(policy_state)
+            if reviewed_target is not None:
+                if reviewed_target != context["target_branch"]:
+                    raise BatchRevisionChanged("MR targets a different branch than the review")
+                preview["approval_target_branch"] = reviewed_target
         # Simulate only append-only state persistence in a temporary memory backend.
         # Subsequent checks are explicitly CONDITIONAL on that real write succeeding.
         from uer_state import MemoryNoteBackend, ReviewStateRepository

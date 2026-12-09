@@ -94,6 +94,9 @@ template text, or unrelated code completion.
    required fields, project members, tracker/status/version/custom-field IDs,
    and known transition conditions *before the first write*. If input or
    metadata is ambiguous/unavailable, stop and ask once for the missing facts.
+   For a Paritet task handed to testing after merge, apply the
+   deployment gate in [Operational recipes](references/operations.md)
+   before updating Redmine.
    A possible status transition or project membership does **not** prove that
    the chosen assignee is permitted after that transition. For an explicitly
    status-only change, keep the current assignee unless the selected handoff

@@ -58,7 +58,7 @@ def write_private(path: Path, content: str) -> None:
 ALLOWED_READ_TOOLS = READ_TOOLS | frozenset({
     "list_open_mrs", "get_mr_details", "get_mr_diff", "get_source_file", "get_mr_notes",
     "get_mr_review_context_page", "search_mrs", "get_mrs_by_issue", "get_mr_approval_context",
-    "list_mr_pipelines", "list_pipeline_jobs", "get_job_trace"})
+    "list_mr_pipelines", "list_project_pipelines", "list_pipeline_jobs", "get_job_trace"})
 
 
 class McpCapabilityMismatch(ValueError):

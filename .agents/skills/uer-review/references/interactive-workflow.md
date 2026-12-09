@@ -19,7 +19,7 @@ Use the shared workflow's read-only preview and controlled execution. Neither a 
 
 For large batches, write the operations array to a private temporary JSON file owned by the session user (`0600`) and send `{"method":"prepare","operations_file":"/absolute/path.json"}`. Inspect the returned preview, then send `{"method":"execute","batch_id":"ID_FROM_PREVIEW","review_authorized":true}` for an ordinary review, or use `user_confirmed` for a separately confirmed batch. This ID binds the latest preview in the same session. See the [operational protocol](../../../../components/uer/docs/uer-interactive-workflow.md#внутренняя-интеграция-parent-codex) for startup diagnostics and file limits.
 
-Review State `git_snapshot.target_sha` and `policy_revision` both use `diff_version.target_sha` (START). Set `target_branch_head_sha` from `current.target_head_sha`. On target-tip drift with the same MR HEAD, check the target delta and the contracts it affects before building fresh State, plan and preview. A repeated identity-read failure requires recovery from State and GitLab discussions before a new batch for the remaining findings.
+Review State `git_snapshot.target_sha` and `policy_revision` both use `diff_version.target_sha` (START). For a new MR snapshot, record `git_snapshot.target_branch` from the verified review context and `target_branch_head_sha` from `current.target_head_sha`. For State persistence, publication, and discussion writes, target-tip drift with the same MR HEAD requires checking the target delta and affected contracts before preparing fresh evidence. Interactive Approval has the target-tip exception below. A repeated identity-read failure requires recovery from State and GitLab discussions before a new batch for the remaining findings.
 
 ## State and findings
 
@@ -86,6 +86,22 @@ or all writes. This step uses the configured Redmine MCP and
 ## Approval
 
 First check current unique trusted State, engineering Pass, current revision, full mandatory coverage/checks, no active Required Fix/P0/P1, assessed linked discussions, actual actor/effective GitLab eligibility and Draft/pipeline requirements. Required successful pipeline must match reviewed HEAD. Do not turn missing/unknown gates into PASS. Present the gate result and request separate explicit Approval permission. Use only `approve_mr_revision_checked` with the reviewed SHA, then reread the actual actor in `approved_by` on the same revision. A repeated verified action is ALREADY_APPLIED. Approval never authorizes Merge or business-risk acceptance.
+
+
+A new State with a verified target branch name binds interactive Approval to
+the source HEAD, BASE/START, diff version and exact target branch name. If
+only the tip of that same branch advances, reuse the reviewed State and
+approved scope. A retarget or changed diff needs fresh review evidence.
+The executor sends the verified name as `expectedTargetBranch`. Legacy
+State without this name and signed autonomous operations retain the
+exact target-tip check.
+
+For a separately authorized merge followed by a Paritet testing handoff,
+apply the deployment gate in
+[Redmine operation recipes](../../redmine-task-management/references/operations.md).
+A successful source pipeline or a confirmed merge is insufficient for the
+handoff. Use the same MR-bound session to check the exact merge commit
+pipeline and `deploy_paritet` before updating the Redmine issue.
 
 ## Publish a selected P3 recommendation
 
