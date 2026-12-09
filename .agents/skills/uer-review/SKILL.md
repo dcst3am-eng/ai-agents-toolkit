@@ -75,6 +75,14 @@ dispute and what evidence can settle it.
 
 Trace changed behavior through relevant callers, contracts, state transitions, and tests. Prioritize correctness, regressions, security, data integrity, and missing coverage when they materially affect the change. Avoid style-only comments.
 
+Establish expected behavior from the task and actual contracts before adopting the
+implementer's explanation; passing tests are supporting evidence. For changed UI,
+inspect applicable markup and CSS, including retained control wrappers and their
+layout or interaction side effects. Class naming alone is not a defect: establish
+the observable effect. Functional browser tests without production styles do not
+prove visual correctness. Report unavailable visual evidence as a limitation;
+do not run prohibited checks or equate no findings with verified acceptance.
+
 Validate each candidate finding before reporting it: identify a precise file and line, the triggering input or condition, the causal path to an observable effect, and evidence from code, an existing test, a safe reproduction, or authoritative documentation. Explain expected versus actual behavior and impact. A plausible but unverified concern is not a finding; put the evidence gap in Limitations when relevant. Do not claim a check ran if it did not.
 
 ### Required Fix evidence

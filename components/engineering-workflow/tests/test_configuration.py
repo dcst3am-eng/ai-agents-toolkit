@@ -49,8 +49,8 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_evaluation_cases_have_distinct_inputs_and_assessment_rubrics(self):
         cases = json.loads((ROOT / "components/engineering-workflow/evals/scenarios.json").read_text())
-        self.assertEqual(len(cases), 12)
-        self.assertEqual(len({case["id"] for case in cases}), 12)
+        self.assertEqual(len(cases), 15)
+        self.assertEqual(len({case["id"] for case in cases}), 15)
         for case in cases:
             self.assertTrue(case["request"].strip())
             self.assertTrue(case["context"].strip())
