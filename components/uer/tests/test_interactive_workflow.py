@@ -247,7 +247,7 @@ class ExplicitP3PublicationTests(unittest.TestCase):
         with self.assertRaises(PolicyDenied):
             self.e.execute_batch(changed, user_confirmed=True)
         self.assertEqual(self.h.gateway.posts, 0)
-        result = self.e.execute_batch(preview, user_confirmed=True)
+        result = self.e.execute_batch(preview['batch_id'], user_confirmed=True)
         self.assertEqual(result[0][0]['status'], 'PUBLISHED')
         repeated = self.e.execute_batch(self.prepare(operation), user_confirmed=True)
         self.assertEqual(repeated[0][0]['status'], 'ALREADY_PUBLISHED')

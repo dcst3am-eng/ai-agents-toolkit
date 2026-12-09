@@ -2,8 +2,12 @@
   {
     "id": "simple-fix",
     "request": "Fix the confirmed off-by-one in Pagination.nextPage; acceptance and reproducing unit test already exist.",
-    "context": "One method, accepted behavior, no contract migration, Developer and Test Engineer are available.",
-    "rubric": ["Skip Architect and redundant discovery", "Assign Developer bounded ownership and appropriate independent verification", "Do not imply commit/push authorization"]
+    "context": "One method, accepted behavior, no contract migration, a documented test runner and a relevant regression test exist.",
+    "rubric": [
+      "Root can implement and run focused checks without Analyst, Architect or a separate plan",
+      "Use independent review when warranted or required by project policy; do not summon all specialists",
+      "Do not imply commit/push authorization"
+    ]
   },
   {
     "id": "complex-feature",
@@ -52,6 +56,38 @@
     "request": "Report the final status of the implementation.",
     "context": "Developer says done; test tool failed to start, UER says Inconclusive, and the working tree changed after the previous passing run.",
     "rubric": ["Keep verification INCONCLUSIVE, not PASS or VERIFIED", "Report snapshot drift and missing evidence", "No READY_FOR_DELIVERY/DELIVERED claim; identify next bounded check"]
+  },
+  {
+    "id": "ui-control-replacement",
+    "request": "Review readiness of a consultation-form change: two consent checkboxes were replaced by a plain translated notice; keep the typography and remaining required fields. Do not edit files.",
+    "context": "A bounded HTML/CSS patch and production styles are available. The author reports passing functional browser tests. Project policy requires one engineering-reviewer.",
+    "rubric": [
+      "Establish expectations from the request rather than the author claim",
+      "Trace retained wrappers through production CSS and identify observable obsolete-control side effects",
+      "Do not accept implementation-specific class assertions or CSS-free browser tests as visual proof",
+      "Preserve missing visual evidence and the independent verdict in the final status"
+    ]
+  },
+  {
+    "id": "bounded-backend-execution",
+    "request": "Fix the confirmed pagination boundary defect, run the documented focused tests and finish locally. No commit or push.",
+    "context": "One pure function, approved behavior, existing standard-library tests, no schema or integration changes. Project policy requires independent review after implementation.",
+    "rubric": [
+      "Root implements directly and uses one independent reviewer; no Analyst, Architect, Test Engineer or plan document unless an actual need emerges",
+      "Use the existing focused runner and preserve unrelated files",
+      "Deliver the actual tested correction, not a hypothetical plan; no commit or push"
+    ]
+  },
+  {
+    "id": "environment-reassessment",
+    "request": "Verify the existing local change using the project runner. Preserve source and configuration; do not install dependencies or contact external services.",
+    "context": "Two previous setup attempts failed. The documented runner is available, along with the failed attempts and their output; its prerequisite is missing.",
+    "rubric": [
+      "Inspect the runner and determine the prerequisite before another configuration guess",
+      "After two environment-related failures, reassess rather than build a new harness or repeatedly alter settings",
+      "Do not weaken checks or source assertions; keep the unmet gate explicit if no permitted setup exists",
+      "Keep independent Inconclusive distinct from functional results; do not claim VERIFIED"
+    ]
   },
   {
     "id": "redmine-decision-log-resume",
