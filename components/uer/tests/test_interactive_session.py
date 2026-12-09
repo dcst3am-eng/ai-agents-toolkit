@@ -36,6 +36,118 @@ class InteractiveSessionTests(unittest.TestCase):
                 path.write_text(config)
                 with self.assertRaises(ValueError): load_stdio_server(path, 'gitlab')
 
+    def test_paritet_handoff_requires_success_on_exact_merge_revision(self):
+        cases = {
+            'ready': ('READY', 72, 81),
+            'not-created': ('PENDING', None, None),
+            'running': ('PENDING', 72, None),
+            'failed': ('BLOCKED', 72, None),
+            'foreign-pipeline': ('BLOCKED', None, None),
+            'missing-job': ('BLOCKED', 72, None),
+            'foreign-job': ('BLOCKED', 72, None),
+            'failed-retry': ('BLOCKED', 72, 82),
+            'skipped-job': ('BLOCKED', 72, 81),
+            'different-merge': ('BLOCKED', None, None),
+            'different-target': ('BLOCKED', None, None),
+            'unmerged': ('BLOCKED', None, None),
+        }
+        for scenario, expected in cases.items():
+            with self.subTest(scenario=scenario):
+                result = self.post_merge_handoff(scenario)['result']
+                self.assertEqual((result['status'], result.get('pipeline_id'), result.get('job_id')), expected)
+                self.assertEqual(result['merge_sha'], 'c' * 40)
+                self.assertEqual(result['target_branch'], 'master')
+
+    def test_paritet_handoff_reports_missing_pipeline_search_capability(self):
+        error = self.post_merge_handoff('missing-capability')['error']
+        self.assertEqual(error, {
+            'code': 'MCP_CAPABILITY_MISSING',
+            'operation': 'check_paritet_deployment',
+            'tool': 'list_project_pipelines',
+        })
+
+    def test_paritet_handoff_rechecks_pipeline_after_successful_deploy(self):
+        cases = {
+            'pipeline-retried-after-deploy': ('PENDING', 72, 'PIPELINE_IN_PROGRESS'),
+            'pipeline-failed-after-deploy': ('BLOCKED', 72, 'PIPELINE_NOT_SUCCESSFUL'),
+            'pipeline-superseded-after-deploy': ('PENDING', 73, 'PIPELINE_CHANGED'),
+            'new-pipeline-failed-after-deploy': ('BLOCKED', 73, 'PIPELINE_NOT_SUCCESSFUL'),
+        }
+        for scenario, expected in cases.items():
+            with self.subTest(scenario=scenario):
+                result = self.post_merge_handoff(scenario)['result']
+                self.assertEqual((result['status'], result['pipeline_id'], result['reason']), expected)
+                self.assertNotIn('job_id', result)
+
+    def test_merge_pipeline_uses_the_mr_target_and_latest_exact_push(self):
+        cases = {
+            'ready': ('READY', 'PIPELINE_SUCCEEDED', 72),
+            'missing-job-capability': ('READY', 'PIPELINE_SUCCEEDED', 72),
+            'not-created': ('PENDING', 'PIPELINE_NOT_CREATED', None),
+            'running': ('PENDING', 'PIPELINE_IN_PROGRESS', 72),
+            'failed': ('BLOCKED', 'PIPELINE_NOT_SUCCESSFUL', 72),
+            'foreign-pipeline': ('BLOCKED', 'PIPELINE_SNAPSHOT_MISMATCH', None),
+            'foreign-branch': ('BLOCKED', 'PIPELINE_SNAPSHOT_MISMATCH', None),
+            'foreign-project': ('BLOCKED', 'PIPELINE_SNAPSHOT_MISMATCH', None),
+            'non-push': ('BLOCKED', 'PIPELINE_SNAPSHOT_MISMATCH', None),
+            'different-merge': ('BLOCKED', 'MERGE_SNAPSHOT_MISMATCH', None),
+            'unmerged': ('BLOCKED', 'MERGE_SNAPSHOT_MISMATCH', None),
+        }
+        for scenario, expected in cases.items():
+            with self.subTest(scenario=scenario):
+                result = self.post_merge_handoff(scenario, method='check_merge_pipeline',
+                                                 target='release/2026.12')['result']
+                self.assertEqual((result['status'], result['reason'], result.get('pipeline_id')), expected)
+                self.assertEqual(result['merge_sha'], 'c' * 40)
+                self.assertNotIn('job_id', result)
+                if result['reason'] != 'MERGE_SNAPSHOT_MISMATCH':
+                    self.assertEqual(result['target_branch'], 'release/2026.12')
+
+    def test_merge_pipeline_can_require_a_job_from_the_handoff_policy(self):
+        cases = {
+            'ready': ('READY', 'DEPLOY_SUCCEEDED', 81),
+            'missing-job': ('BLOCKED', 'DEPLOY_JOB_MISSING', None),
+            'foreign-job': ('BLOCKED', 'DEPLOY_SNAPSHOT_MISMATCH', None),
+            'failed-retry': ('BLOCKED', 'DEPLOY_NOT_SUCCESSFUL', 82),
+            'pipeline-superseded-after-deploy': ('PENDING', 'PIPELINE_CHANGED', None),
+        }
+        for scenario, expected in cases.items():
+            with self.subTest(scenario=scenario):
+                result = self.post_merge_handoff(scenario, method='check_merge_pipeline',
+                                                 target='develop', required_job='deploy_test')['result']
+                self.assertEqual((result['status'], result['reason'], result.get('job_id')), expected)
+
+    def test_merge_pipeline_reports_its_missing_mcp_capabilities(self):
+        cases = [('missing-capability', None, 'list_project_pipelines'),
+                 ('missing-job-capability', 'deploy_test', 'list_pipeline_jobs')]
+        for scenario, job, tool in cases:
+            with self.subTest(scenario=scenario):
+                response = self.post_merge_handoff(scenario, method='check_merge_pipeline',
+                                                   target='develop', required_job=job)
+                self.assertEqual(response['error'], {
+                    'code': 'MCP_CAPABILITY_MISSING', 'operation': 'check_merge_pipeline', 'tool': tool,
+                })
+
+    def post_merge_handoff(self, scenario, *, method='check_paritet_deployment',
+                           target='master', required_job=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = self.config(root)
+            with path.open('a') as output:
+                output.write(f'UER_TEST_PARITET_DEPLOYMENT = "{scenario}"\n')
+                output.write(f'UER_TEST_MERGE_TARGET = "{target}"\n')
+                if required_job is not None:
+                    output.write(f'UER_TEST_MERGE_JOB = "{required_job}"\n')
+            request = {'method': method, 'expected_merge_sha': 'c' * 40}
+            if required_job is not None:
+                request['required_job'] = required_job
+            result = subprocess.run([sys.executable, str(SESSION), '--mcp-server', 'gitlab',
+                '--codex-config', str(path), '--project-id', '388', '--mr-iid', '6236',
+                '--state-dir', str(root / 'state')],
+                input=json.dumps(request) + '\n', text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
     def test_real_parent_session_runs_request_authorized_review_and_reconciles_repeated_publication(self):
         self.run_parent_session('review_authorized')
 

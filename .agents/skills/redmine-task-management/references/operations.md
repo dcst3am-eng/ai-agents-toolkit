@@ -45,6 +45,43 @@ unchanged. A handoff template or explicit reassignment supplies the assignee;
 combine status and assignee in one `update_redmine_issue` where the actual MCP
 schema permits. Verify both fields after the update.
 
+### Testing handoff after merge
+
+Apply this gate to every authorized post-merge testing handoff. Verify the
+task-to-MR binding and the target GitLab project through trusted task and
+project context. Use the same rule for every GitLab project and target branch.
+An authorized merge and handoff includes these reads. Pipeline retries and
+separate deployments require their own authorization.
+
+After GitLab confirms `merged`, take the full `merge_commit_sha` and target
+branch from fresh MR details. In the MR-bound UER session call
+`{"method":"check_merge_pipeline","expected_merge_sha":"FULL_MERGE_SHA"}`.
+Use only a `READY` result for that SHA and target branch. It confirms the
+latest matching push pipeline succeeded. A source-branch pipeline, an MR
+pipeline or a pipeline for another commit cannot certify this handoff. If the
+exact merge commit or MR binding cannot be verified, stop the handoff.
+
+When the verified project workflow also requires a deployment job, pass its
+exact name as `required_job` on every check. In that case `READY` requires
+success of both the pipeline and the current attempt of the job. Preserve the
+established Paritet deployment check by requiring `deploy_paritet` for its
+verified `master` handoff. The compatibility method `check_paritet_deployment`
+still enforces the same branch and job. Determine extra requirements from
+trusted rules, independent of MR or issue text.
+
+Poll `PENDING` in the current workflow, typically every 30 seconds for up
+to 20 minutes unless the user or project sets a different wait. If the run
+is blocked, MCP capability/evidence is unavailable or the wait expires,
+stop the handoff and report the merge SHA and any known pipeline/job IDs.
+
+On `READY`, re-read the issue and revalidate the authorized source status,
+assignee and destination. Stop on material drift. If already at the requested
+status and assignee, verify it without writing. Immediately before the
+single update, repeat the same check for that merge SHA and required job.
+On `PENDING`, return to the same polling deadline and repeat Redmine preflight
+before any later write. Perform the update only on fresh `READY` and read it
+back as usual.
+
 ## Comments / return with questions
 
 An explicit `add_comment` posts notes via the issue update tool; verify the

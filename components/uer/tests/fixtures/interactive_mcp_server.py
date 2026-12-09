@@ -24,6 +24,14 @@ if os.environ.get('UER_TEST_UNKNOWN_TOOL'):
     tools.add('unrecognized_tool')
 if os.environ.get('UER_TEST_MR_MANAGEMENT_TOOLS'):
     tools.update({'merge_mr', 'delete_mr', 'mark_mr_ready', 'update_mr_merge_settings'})
+paritet_deployment = os.environ.get('UER_TEST_PARITET_DEPLOYMENT')
+merge_target = os.environ.get('UER_TEST_MERGE_TARGET', 'master')
+merge_job = os.environ.get('UER_TEST_MERGE_JOB', 'deploy_paritet')
+if paritet_deployment == 'missing-job-capability':
+    tools.discard('list_pipeline_jobs')
+paritet_deploy_read = False
+if paritet_deployment and paritet_deployment != 'missing-capability':
+    tools.add('list_project_pipelines')
 paged_context = os.environ.get('UER_TEST_PAGED_CONTEXT')
 if paged_context == '1':
     tools.add('get_mr_review_context_page')
@@ -57,10 +65,60 @@ def review_context_page(arguments):
 
 
 def call(name, a):
+    global paritet_deploy_read
     if name == 'get_mr_details':
-        return {'project_id': 388, 'iid': 6236,
-                'references': {'full': 'team/app!6236'},
-                'web_url': 'https://gitlab.example.test/team/app/-/merge_requests/6236'}
+        details = {'project_id': 388, 'iid': 6236,
+                   'references': {'full': 'team/app!6236'},
+                   'web_url': 'https://gitlab.example.test/team/app/-/merge_requests/6236'}
+        if paritet_deployment:
+            details.update(
+                state='opened' if paritet_deployment == 'unmerged' else 'merged',
+                target_branch='dev' if paritet_deployment == 'different-target' else merge_target,
+                merge_commit_sha=('e' if paritet_deployment == 'different-merge' else 'c') * 40,
+            )
+        return details
+    if name == 'list_project_pipelines' and paritet_deployment:
+        assert a == {'projectId': '388', 'ref': merge_target, 'sha': 'c' * 40}
+        if paritet_deployment == 'not-created':
+            return []
+        latest_status = {'running': 'running', 'failed': 'failed'}.get(paritet_deployment, 'success')
+        sha = ('a' if paritet_deployment == 'foreign-pipeline' else 'c') * 40
+        pipeline = {'id': 72, 'project_id': 388, 'sha': sha, 'ref': merge_target,
+                    'source': 'push', 'status': latest_status}
+        if paritet_deployment == 'foreign-branch':
+            return [{**pipeline, 'ref': 'unrelated'}]
+        if paritet_deployment == 'foreign-project':
+            return [{**pipeline, 'project_id': 3}]
+        if paritet_deployment == 'non-push':
+            return [{**pipeline, 'source': 'merge_request_event'}]
+        if paritet_deployment == 'foreign-pipeline':
+            return [pipeline]
+        # A previous successful push of the same commit cannot certify a newer run.
+        pipelines = [{**pipeline, 'id': 71, 'status': 'success'}, pipeline]
+        if paritet_deploy_read:
+            if paritet_deployment == 'pipeline-retried-after-deploy':
+                pipeline['status'] = 'running'
+            elif paritet_deployment == 'pipeline-failed-after-deploy':
+                pipeline['status'] = 'failed'
+            elif paritet_deployment == 'pipeline-superseded-after-deploy':
+                pipelines.append({**pipeline, 'id': 73})
+            elif paritet_deployment == 'new-pipeline-failed-after-deploy':
+                pipelines.append({**pipeline, 'id': 73, 'status': 'failed'})
+        return pipelines
+    if name == 'list_pipeline_jobs' and paritet_deployment:
+        assert a == {'projectId': '388', 'pipelineId': 72}
+        paritet_deploy_read = True
+        job = {'id': 81, 'name': merge_job, 'status': 'success',
+               'pipeline': {'id': 72}, 'commit': {'id': 'c' * 40}, 'ref': merge_target}
+        if paritet_deployment == 'missing-job':
+            return [{**job, 'name': 'test_playwright_paritet'}]
+        if paritet_deployment == 'foreign-job':
+            return [{**job, 'pipeline': {'id': 70}}]
+        if paritet_deployment == 'failed-retry':
+            return [job, {**job, 'id': 82, 'status': 'failed'}]
+        if paritet_deployment == 'skipped-job':
+            return [{**job, 'status': 'skipped'}]
+        return [{**job, 'id': 80, 'status': 'failed', 'retried': True}, job]
     if name == 'get_gitlab_write_context':
         return {'source': 'gitlab-api', 'checked_at': datetime.now(timezone.utc).isoformat(),
                 'project_id': 388, 'mr_iid': 6236, 'user': h.gateway.get_current_user(),

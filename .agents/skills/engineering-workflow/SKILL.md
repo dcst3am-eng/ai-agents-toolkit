@@ -185,9 +185,10 @@ Incremental Re-Review, project adapters and publication/recovery. Pass its requi
 scope and evidence; consume its native report without replacing it with this
 handoff. Uncommitted-code review retains UER's Experimental limitations.
 
-For an explicit MR-review request, follow UER's existing authorization semantics,
-including ordinary-request parent-owned local State, validated finding publication,
-verified remaining-defect replies, closure of verified fixes and explicit read-only overrides.
+For an MR-review request, use UER's authorization rules. A review request covers
+the review and its local State. Obtain explicit authorization for GitLab
+publication, technical replies, closure of verified fixes and Redmine handoff
+within the scope the user requests. Honor explicit read-only limits.
 A general implementation request does not authorize MR publication. Generic
 replies, generic discussion resolution and approval require separate authorization.
 Merge remains outside UER. Do not turn a

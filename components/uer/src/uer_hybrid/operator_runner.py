@@ -155,6 +155,8 @@ def connected_interactive_executor(*, command: list[str], project_id: int, mr_ii
     def call(name: str, arguments: dict) -> dict:
         if name == "get_mr_review_context_page" and name not in process.tool_names:
             raise McpCapabilityMissing("get_review_context", name)
+        if name in {"list_project_pipelines", "list_pipeline_jobs"} and name not in process.tool_names:
+            raise McpCapabilityMissing("check_merge_pipeline", name)
         return process.call(name, arguments)
 
     try:

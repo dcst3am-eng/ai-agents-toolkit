@@ -20,6 +20,7 @@ sys.path[:0] = [str(COMPONENT), str(COMPONENT / "src")]
 from scripts.uer_operator_publication import McpCapabilityMismatch  # noqa: E402
 from uer_hybrid.operator_runner import connected_interactive_executor  # noqa: E402
 from uer_hybrid.policy import PolicyDenied  # noqa: E402
+from uer_hybrid.post_merge import check_merge_pipeline, check_paritet_deployment  # noqa: E402
 from uer_hybrid.service import BatchRevisionChanged, McpCapabilityMissing  # noqa: E402
 from uer_state.local import LocalPersistResult  # noqa: E402
 from uer_state.validation import InvalidPolicyRevision  # noqa: E402
@@ -96,6 +97,13 @@ def serve(executor, project_id: int, mr_iid: int) -> None:
                 result = {"status": history.status, "history": [state.value for state in history.history],
                           "diagnostics": list(history.diagnostics),
                           "duplicate_note_ids": list(history.duplicate_note_ids)}
+            elif method == "check_merge_pipeline" and set(request) in (
+                    {"method", "expected_merge_sha"}, {"method", "expected_merge_sha", "required_job"}):
+                result = check_merge_pipeline(executor.gateway.read_call, project_id, mr_iid,
+                                              request["expected_merge_sha"], required_job=request.get("required_job"))
+            elif method == "check_paritet_deployment" and set(request) == {"method", "expected_merge_sha"}:
+                result = check_paritet_deployment(executor.gateway.read_call, project_id, mr_iid,
+                                                  request["expected_merge_sha"])
             elif method == "prepare" and set(request) == {"method", "operations"}:
                 result = executor.prepare_batch(project_id, mr_iid, request["operations"])
             elif method == "prepare" and set(request) == {"method", "operations_file"}:
@@ -116,7 +124,8 @@ def serve(executor, project_id: int, mr_iid: int) -> None:
                 raise ValueError("unsupported session message")
             respond({"result": result})
         except McpCapabilityMissing as exc:
-            respond({"error": {"code": "MCP_CAPABILITY_MISSING", "operation": exc.operation, "tool": exc.tool}})
+            operation = method if exc.operation == "check_merge_pipeline" else exc.operation
+            respond({"error": {"code": "MCP_CAPABILITY_MISSING", "operation": operation, "tool": exc.tool}})
         except (BatchRevisionChanged, InvalidPolicyRevision) as exc:
             respond({"error": {"code": type(exc).__name__, "message": str(exc)}})
         except (PolicyDenied, ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
