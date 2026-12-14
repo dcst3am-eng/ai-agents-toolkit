@@ -1,5 +1,16 @@
 # UER Phase 4.5 — Developer Responses & Finding Resolution
 
+## Agreed design for risk acceptance
+
+This section records the intended workflow for a future implementation. A human with verified authority for the project can accept a confirmed defect for the current MR through either of these actions on the original GitLab discussion.
+
+- **Resolve thread.** Verify the human's GitLab user ID from `resolved_by.id`, the resolution time from `resolved_at`, and that the closure was manual.
+- **Reply in ordinary language.** Verify the GitLab author and interpret the reply in context. A clear decision to ship with the known limitation is sufficient. The reply can use any wording and can leave the GitLab thread open.
+
+On re-review, verify the current technical result first. An actual fix follows `fixed_verified`. When the defect is still present, apply `risk_accepted` only if the decision clearly covers the current finding and the author's authority is verified. Record the decision separately with the finding, human, time, and source discussion or reply. Keep the original severity and the `defect_present` assessment visible in the report. Ambiguous replies and unverified or automated closures leave the finding subject to its normal blocking rules.
+
+A valid acceptance removes this finding from the blockers for `Pass` and the Redmine return to development. When a reply supplies the acceptance, closing the GitLab thread still goes through the authorized discussion action and readback. Approval follows its separate workflow. Reassess acceptance on re-review if the thread is reopened, the decision is withdrawn, or the defect's scope or impact changes materially.
+
 ## Implementation
 
 `uer_resolution.propose_resolution` accepts a free-text interpretation and a separate technical assessment. The reviewer performs the interpretation and Evidence Validation under the Core Skill; the deterministic service checks the selected MR version, finding/discussion/reply identity, current HEAD and policy SHA, Planner action, complete context, prior-evidence and policy checks, technical evidence references, and closure rules. It does not parse comments as commands. A technical assessment is a trusted reviewer input, not a claim from the developer; the current code does not independently prove that its evidence references establish the asserted behavior.
