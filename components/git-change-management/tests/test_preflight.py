@@ -78,9 +78,9 @@ class WorkflowTests(unittest.TestCase):
             text=True, capture_output=True, check=True,
         ).stdout
 
-    def preflight(self, expected=1, contains="", cwd=None):
+    def preflight(self, expected=1, contains="", cwd=None, args=()):
         result = subprocess.run(
-            [sys.executable, "-I", str(script), "--message", str(self.message)],
+            [sys.executable, "-I", str(script), "--message", str(self.message), *args],
             cwd=cwd or self.repo, env=self.env, text=True, capture_output=True,
         )
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
@@ -107,9 +107,25 @@ class WorkflowTests(unittest.TestCase):
         self.git("switch", "-c", "feature/test")
         self.preflight(contains="Not on required issue branch")
 
+    def test_explicit_main_with_no_task_footer(self):
+        self.git("switch", "-c", "main")
+        self.git("tag", "main")
+        self.message.write_text("Изменение\n", encoding="utf-8")
+        self.preflight(contains="Not on required issue branch")
+        self.preflight(expected=0, contains="branch=main task=none", args=("--branch", "main"))
+
+    def test_explicit_branch_must_match_checkout(self):
+        self.preflight(contains="Expected branch main, currently on iss_123456", args=("--branch", "main"))
+
+    def test_explicit_branch_still_checks_message(self):
+        self.git("switch", "-c", "feature/test")
+        self.message.write_text("\n", encoding="utf-8")
+        self.preflight(contains="Commit subject is empty", args=("--branch", "feature/test"))
+
     def test_detached_head(self):
         self.git("checkout", "--detach")
         self.preflight(contains="detached HEAD")
+        self.preflight(contains="detached HEAD", args=("--branch", "iss_123456"))
 
     def test_empty_index(self):
         self.git("rm", "--cached", "--", "task.txt")

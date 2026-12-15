@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Read-only structural preflight for an explicitly authorized task commit.
+"""Read-only structural preflight for an explicitly authorized commit.
 
-Usage: python3 preflight.py --message /absolute/path/to/commit-message.txt
+Usage: python3 preflight.py --message /absolute/path/to/commit-message.txt [--branch BRANCH]
 Do not mistake a PASS for user approval, semantic review, or a secret scan.
 """
 
@@ -23,7 +23,7 @@ def git(*args: str) -> subprocess.CompletedProcess[bytes]:
     )
 
 
-def parse_message(text: str, task_id: str) -> list[str]:
+def parse_message(text: str, task_id: str | None) -> list[str]:
     errors: list[str] = []
     lines = text.replace("\r\n", "\n").rstrip("\n").split("\n")
     if not lines or not lines[0].strip():
@@ -32,6 +32,11 @@ def parse_message(text: str, task_id: str) -> list[str]:
         errors.append("Subject exceeds 100 characters")
     if lines[0].strip() != lines[0]:
         errors.append("Subject has leading or trailing whitespace")
+    if len(lines) > 1 and lines[1] != "":
+        errors.append("A blank line must separate the subject from the body/footer")
+    if task_id is None:
+        return errors
+
     if len(lines) < 3 or lines[-2] != "":
         errors.append("Footer must be separated by one or more blank lines")
     match = FOOTER_PATTERN.fullmatch(lines[-1]) if lines else None
@@ -42,30 +47,35 @@ def parse_message(text: str, task_id: str) -> list[str]:
     other_footers = [line for line in lines[:-1] if FOOTER_PATTERN.fullmatch(line)]
     if other_footers:
         errors.append("Duplicate task footer found")
-    if len(lines) > 1 and lines[1] != "":
-        errors.append("A blank line must separate the subject from the body/footer")
     return errors
 
 
-def run(message: Path) -> int:
+def run(message: Path, target_branch: str | None = None) -> int:
     errors: list[str] = []
     repo = git("rev-parse", "--show-toplevel")
     if repo.returncode != 0:
         print("FAIL: not inside a Git repository", file=sys.stderr)
         return 1
 
-    branch_result = git("symbolic-ref", "--quiet", "--short", "HEAD")
-    branch = branch_result.stdout.decode("utf-8", "replace").strip()
-    match = BRANCH_PATTERN.fullmatch(branch) if branch_result.returncode == 0 else None
-    if not match:
-        errors.append(f"Not on required issue branch (current: {branch or 'detached HEAD'})")
-        task_id = ""
+    branch_result = git("symbolic-ref", "--quiet", "HEAD")
+    branch_ref = branch_result.stdout.decode("utf-8", "replace").rstrip("\n")
+    branch = branch_ref.removeprefix("refs/heads/")
+    task_id = None
+    if branch_result.returncode != 0 or branch == branch_ref:
+        errors.append("No checked-out branch (detached HEAD or branch lookup failed)")
+    elif target_branch is not None:
+        if branch != target_branch:
+            errors.append(f"Expected branch {target_branch}, currently on {branch}")
     else:
-        task_id = match.group(1)
+        match = BRANCH_PATTERN.fullmatch(branch)
+        if match is None:
+            errors.append(f"Not on required issue branch (current: {branch})")
+        else:
+            task_id = match.group(1)
 
     if not message.is_file():
         errors.append(f"Commit message file does not exist: {message}")
-    elif task_id:
+    elif task_id is not None or target_branch is not None:
         try:
             errors.extend(parse_message(message.read_text(encoding="utf-8-sig"), task_id))
         except (OSError, UnicodeError) as error:
@@ -89,7 +99,7 @@ def run(message: Path) -> int:
             print(f"FAIL: {error}", file=sys.stderr)
         return 1
 
-    print(f"PASS: branch={branch} task={task_id} staged_paths={len(staged.stdout.split(bytes([0]))) - 1}")
+    print(f"PASS: branch={branch} task={task_id or 'none'} staged_paths={len(staged.stdout.split(bytes([0]))) - 1}")
     print("NOTE: semantic accuracy, staged-file ownership, secrets and approval require manual review")
     return 0
 
@@ -97,8 +107,9 @@ def run(message: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--message", type=Path, required=True)
+    parser.add_argument("--branch", help="Exact confirmed target branch for a commit without a Redmine task")
     args = parser.parse_args()
-    return run(args.message)
+    return run(args.message, args.branch)
 
 
 if __name__ == "__main__":

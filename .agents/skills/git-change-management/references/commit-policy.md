@@ -11,7 +11,7 @@
 refs #12312312 BUGID: 12312312
 ```
 
-The final line is mandatory for every normal task commit and must match the numeric Redmine task ID extracted from the exact branch name `iss_<number>`. Use precisely one occurrence of this footer. Do not append a different trailer after it.
+For a known Redmine task, the final line is mandatory and must match the numeric task ID in the exact branch name `iss_<number>`. Use precisely one occurrence of this footer. Do not append a different trailer after it. For a commit without a known Redmine task, use the subject and optional body according to the repository's conventions and omit the Redmine footer.
 
 Write a short subject (preferably up to 100 characters). Prefer verbs describing the outcome, such as `Реализовано`, `Добавлено`, `Исправлено`, `Доработано`, `Оптимизировано`, `Актуализированы`. Avoid subjects like `Changed files`, `Update`, `Fix`, `misc`, and raw file lists. Do not claim outcomes that were not implemented or tests that were not run/added.
 
