@@ -47,6 +47,9 @@ schema permits. Verify both fields after the update.
 
 ### Testing handoff after merge
 
+Run the [testing handoff intent check](../SKILL.md#confirm-testing-handoff-intent)
+against the current Redmine issue before polling the pipeline.
+
 Apply this gate to every authorized post-merge testing handoff. Verify the
 task-to-MR binding and the target GitLab project through trusted task and
 project context. Use the same rule for every GitLab project and target branch.

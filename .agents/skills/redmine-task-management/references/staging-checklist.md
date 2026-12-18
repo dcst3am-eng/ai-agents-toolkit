@@ -24,6 +24,13 @@ response verification, or atomicity. A separately identified staging instance
 - [ ] One project-specific route overrides the shared same-operation route.
 - [ ] An explicit review destination never selects a testing route.
 - [ ] Source status mismatch and current-user assignee mismatch block a route.
+- [ ] A testing handoff, including a direct status-only change or template
+      fallback, pauses before any handoff write when the issue is assigned to
+      someone else, is unassigned, or the assignee match is unverified.
+      The clarification identifies the issue, current assignee and intended
+      change. A scoped answer resumes preflight. If the assignee changes,
+      recheck intent against the fresh assignment. A verified self-assignment
+      proceeds on an unambiguous command without extra confirmation.
 - [ ] Missing `assignee` input stops *before* any mutation.
 - [ ] Project membership resolution handles zero/duplicate/renamed users.
 - [ ] Invalid/absent required custom fields and version are collected only
